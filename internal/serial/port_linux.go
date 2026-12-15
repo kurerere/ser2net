@@ -1,7 +1,8 @@
+//go:build linux
+
 package serial
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"runtime"
@@ -12,56 +13,31 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-type Counters struct {
-	Frame   uint32
-	Parity  uint32
-	Overrun uint32
-	Break   uint32
+var baudRates = map[int]uint32{
+	1200:    unix.B1200,
+	2400:    unix.B2400,
+	4800:    unix.B4800,
+	9600:    unix.B9600,
+	19200:   unix.B19200,
+	38400:   unix.B38400,
+	57600:   unix.B57600,
+	115200:  unix.B115200,
+	230400:  unix.B230400,
+	460800:  unix.B460800,
+	500000:  unix.B500000,
+	576000:  unix.B576000,
+	921600:  unix.B921600,
+	1000000: unix.B1000000,
+	1152000: unix.B1152000,
+	1500000: unix.B1500000,
+	2000000: unix.B2000000,
+	2500000: unix.B2500000,
+	3000000: unix.B3000000,
+	3500000: unix.B3500000,
+	4000000: unix.B4000000,
 }
-
-type Device interface {
-	Read([]byte) (int, error)
-	Write([]byte) (int, error)
-	SetConfig(Config) error
-	SetReadDeadline(time.Time) error
-	Counters() (Counters, bool)
-	Close() error
-}
-
-var (
-	errPortClosed = errors.New("serial: port closed")
-
-	baudRates = map[int]uint32{
-		1200:    unix.B1200,
-		2400:    unix.B2400,
-		4800:    unix.B4800,
-		9600:    unix.B9600,
-		19200:   unix.B19200,
-		38400:   unix.B38400,
-		57600:   unix.B57600,
-		115200:  unix.B115200,
-		230400:  unix.B230400,
-		460800:  unix.B460800,
-		500000:  unix.B500000,
-		576000:  unix.B576000,
-		921600:  unix.B921600,
-		1000000: unix.B1000000,
-		1152000: unix.B1152000,
-		1500000: unix.B1500000,
-		2000000: unix.B2000000,
-		2500000: unix.B2500000,
-		3000000: unix.B3000000,
-		3500000: unix.B3500000,
-		4000000: unix.B4000000,
-	}
-)
 
 const writeTimeout = 5 * time.Second
-
-func baudSupported(baud int) bool {
-	_, ok := baudRates[baud]
-	return ok
-}
 
 type Port struct {
 	mu     sync.Mutex
