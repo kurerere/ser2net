@@ -1,0 +1,6 @@
+.git
+.gitignore
+/ser2net
+/ser2net.exe
+*.test
+*.out

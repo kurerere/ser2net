@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ser2net</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --bg: #f4f5f7;
+  --surface: #ffffff;
+  --text: #1b1e22;
+  --muted: #646c76;
+  --border: #d8dce2;
+  --control: #ffffff;
+  --accent: #1f63d6;
+  --accent-ink: #ffffff;
+  --danger: #c5221f;
+  --dot-off: #9aa1aa;
+  --dot-manual: #1f63d6;
+  --dot-scan: #b26a00;
+  --dot-locked: #1e8e3e;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #141619;
+    --surface: #1d2024;
+    --text: #e6e9ed;
+    --muted: #98a1ac;
+    --border: #343a42;
+    --control: #1d2024;
+    --accent: #5c9bf5;
+    --accent-ink: #0d1117;
+    --danger: #f28781;
+    --dot-off: #6c747e;
+    --dot-manual: #5c9bf5;
+    --dot-scan: #dda33f;
+    --dot-locked: #60c37d;
+  }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-size: 15px;
+  line-height: 1.5;
+}
+.page {
+  max-width: 560px;
+  margin: 0 auto;
+  padding: 28px 16px 40px;
+}
+h1 {
+  margin: 0 0 16px;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.card {
+  margin: 0;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.card + .card { margin-top: 14px; }
+.status {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 14px 24px;
+  margin: 0;
+}
+.status dt {
+  margin: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.status dd {
+  margin: 4px 0 0;
+  min-height: 1.5em;
+  overflow-wrap: anywhere;
+}
+.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.state {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--dot-off);
+}
+.dot[data-state="off"] { background: var(--dot-off); }
+.dot[data-state="manual"] { background: var(--dot-manual); }
+.dot[data-state="scan"] { background: var(--dot-scan); }
+.dot[data-state="locked"] { background: var(--dot-locked); }
+.fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(104px, 1fr));
+  gap: 12px;
+}
+.field label {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+select {
+  width: 100%;
+  height: 36px;
+  padding: 0 8px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--control);
+  color: var(--text);
+  font: inherit;
+}
+select:focus-visible, button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 16px;
+}
+button {
+  height: 36px;
+  padding: 0 16px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--control);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+button:hover:not(:disabled) { border-color: var(--muted); }
+button.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+button.primary:hover:not(:disabled) { filter: brightness(1.05); }
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.error {
+  margin: 12px 0 0;
+  color: var(--danger);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 420px) {
+  .actions button { flex: 1; }
+}
+</style>
+</head>
+<body>
+<main class="page">
+  <h1>ser2net</h1>
+  <section class="card" aria-label="状态">
+    <dl class="status">
+      <div>
+        <dt>设备</dt>
+        <dd id="device" class="mono">—</dd>
+      </div>
+      <div>
+        <dt>状态</dt>
+        <dd><span class="state"><span id="dot" class="dot" data-state="off" aria-hidden="true"></span><span id="state">—</span></span></dd>
+      </div>
+      <div>
+        <dt>当前参数</dt>
+        <dd id="config" class="mono">—</dd>
+      </div>
+      <div>
+        <dt>客户端数</dt>
+        <dd id="clients" class="mono">—</dd>
+      </div>
+    </dl>
+  </section>
+  <form id="form" class="card">
+    <div class="fields">
+      <div class="field">
+        <label for="baud">波特率</label>
+        <select id="baud" name="baud">
+          <option value="1200">1200</option>
+          <option value="2400">2400</option>
+          <option value="4800">4800</option>
+          <option value="9600">9600</option>
+          <option value="19200">19200</option>
+          <option value="38400">38400</option>
+          <option value="57600">57600</option>
+          <option value="115200" selected>115200</option>
+          <option value="230400">230400</option>
+          <option value="460800">460800</option>
+          <option value="500000">500000</option>
+          <option value="576000">576000</option>
+          <option value="921600">921600</option>
+          <option value="1000000">1000000</option>
+          <option value="1152000">1152000</option>
+          <option value="1500000">1500000</option>
+          <option value="2000000">2000000</option>
+          <option value="2500000">2500000</option>
+          <option value="3000000">3000000</option>
+          <option value="3500000">3500000</option>
+          <option value="4000000">4000000</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="dataBits">数据位</label>
+        <select id="dataBits" name="dataBits">
+          <option value="5">5</option>
+          <option value="6">6</option>
+          <option value="7">7</option>
+          <option value="8" selected>8</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="parity">校验</label>
+        <select id="parity" name="parity">
+          <option value="N" selected>N</option>
+          <option value="E">E</option>
+          <option value="O">O</option>
+          <option value="M">M</option>
+          <option value="S">S</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="stopBits">停止位</label>
+        <select id="stopBits" name="stopBits">
+          <option value="1" selected>1</option>
+          <option value="2">2</option>
+        </select>
+      </div>
+    </div>
+    <div class="actions">
+      <button type="submit" id="apply" class="primary">应用</button>
+      <button type="button" id="auto">自动探测</button>
+    </div>
+    <p id="error" class="error" role="alert" hidden></p>
+  </form>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const form = $("form");
+const baud = $("baud");
+const dataBits = $("dataBits");
+const parity = $("parity");
+const stopBits = $("stopBits");
+const applyBtn = $("apply");
+const autoBtn = $("auto");
+const errorEl = $("error");
+
+let busy = false;
+let opError = "";
+let pollError = "";
+
+function errorText(err) {
+  return err instanceof Error && err.message ? err.message : String(err);
+}
+
+function renderError() {
+  const msg = opError || pollError;
+  errorEl.textContent = msg;
+  errorEl.hidden = msg === "";
+}
+
+function setBusy(value) {
+  busy = value;
+  applyBtn.disabled = value;
+  autoBtn.disabled = value;
+}
+
+function renderStatus(s) {
+  $("device").textContent = s.device || "—";
+  $("config").textContent = s.config || "—";
+  $("clients").textContent = String(s.clients ?? 0);
+  let state = "off";
+  let label = "未连接";
+  if (s.connected) {
+    if (s.mode === "manual") {
+      state = "manual";
+      label = "手动";
+    } else if (s.locked) {
+      state = "locked";
+      label = "已锁定";
+    } else {
+      state = "scan";
+      label = "自动扫描";
+    }
+  }
+  $("dot").dataset.state = state;
+  $("state").textContent = label;
+}
+
+const configRe = /^(\d+):([5-8])([NEOMS])([12])$/;
+
+function fillForm(s) {
+  const m = configRe.exec(s.config || "");
+  if (!m) return;
+  if ([...baud.options].some((o) => o.value === m[1])) baud.value = m[1];
+  dataBits.value = m[2];
+  parity.value = m[3];
+  stopBits.value = m[4];
+}
+
+async function readError(res) {
+  try {
+    const data = await res.json();
+    if (data && typeof data.error === "string" && data.error) return data.error;
+  } catch (_) {}
+  return `HTTP ${res.status}`;
+}
+
+async function request(url, options) {
+  const res = await fetch(url, options);
+  if (!res.ok) throw new Error(await readError(res));
+  return res.json();
+}
+
+async function runAction(url, options) {
+  if (busy) return;
+  setBusy(true);
+  opError = "";
+  pollError = "";
+  renderError();
+  try {
+    const s = await request(url, options);
+    renderStatus(s);
+    fillForm(s);
+  } catch (err) {
+    opError = errorText(err);
+    renderError();
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function loadInitial() {
+  try {
+    const s = await request("/api/status", { cache: "no-store" });
+    renderStatus(s);
+    fillForm(s);
+  } catch (err) {
+    pollError = errorText(err);
+    renderError();
+  }
+}
+
+async function pollStatus() {
+  if (busy) return;
+  try {
+    const s = await request("/api/status", { cache: "no-store" });
+    renderStatus(s);
+    pollError = "";
+    renderError();
+  } catch (err) {
+    pollError = errorText(err);
+    renderError();
+  }
+}
+
+form.addEventListener("submit", (e) => {
+  e.preventDefault();
+  if (busy) return;
+  const config = `${baud.value}:${dataBits.value}${parity.value}${stopBits.value}`;
+  runAction("/api/config", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ config }),
+  });
+});
+
+autoBtn.addEventListener("click", () => {
+  runAction("/api/auto", { method: "POST" });
+});
+
+loadInitial();
+setInterval(pollStatus, 2000);
+</script>
+</body>
+</html>

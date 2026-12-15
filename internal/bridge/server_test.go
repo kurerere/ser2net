@@ -12,6 +12,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -553,4 +554,21 @@ func TestOpenRetryAndReconnect(t *testing.T) {
 		}
 		expectClosed(t, c)
 	})
+}
+
+func TestNewRejectsInvalidCandidate(t *testing.T) {
+	valid := mustCfg(t, "115200:8N1")
+	_, err := New(Settings{
+		DevicePath: "/dev/null",
+		ListenAddr: "127.0.0.1:0",
+		Mode:       ModeRaw,
+		Candidates: []serial.Config{valid, {Baud: 12345, DataBits: 8}},
+		Dwell:      time.Second,
+	})
+	if err == nil {
+		t.Fatal("New accepted invalid candidate")
+	}
+	if !strings.Contains(err.Error(), "bridge: invalid candidate 1") {
+		t.Fatalf("error = %v", err)
+	}
 }
