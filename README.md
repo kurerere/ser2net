@@ -1,11 +1,17 @@
 # ser2net
 
-将 Linux 串口设备（如 usb2ttl）暴露为 TCP telnet 服务，支持多客户端共享、串口参数自动探测与设备热插拔重连。
+将串口设备（如 usb2ttl、CH340）暴露为 TCP telnet 服务，支持多客户端共享、串口参数自动探测与设备热插拔重连。
 
 ## 构建
 
 ```sh
 go build -o ser2net ./cmd/ser2net
+```
+
+Windows 交叉编译：
+
+```sh
+GOOS=windows GOARCH=amd64 go build -o ser2net.exe ./cmd/ser2net
 ```
 
 ## 用法
@@ -23,6 +29,15 @@ nc 127.0.0.1 2000
 ```
 
 telnet 客户端直接连接监听端口，例如 `telnet 127.0.0.1 2000`。
+
+Windows 下 `-device` 指定 COM 端口，写 `COM4` 或 `\\.\COM4` 均可，缺少 `\\.\` 前缀时自动补齐：
+
+```powershell
+.\ser2net.exe -device COM4 -listen :2000
+.\ser2net.exe -device COM4 -listen :2000 -serial 115200:8N1
+```
+
+Windows 后端使用 overlapped I/O，读取超时由 `SetReadDeadline` 控制（写入超时 5s）。串口错误计数取自 `ClearCommError` 返回的帧、校验、溢出与 break 标志；Win32 只提供粘性标志而非累计计数，每条读取批次按本次读取字节数累计，空闲期间每个置位标志计 1，用于保持自动探测的错误阈值语义。
 
 | 参数 | 默认值 | 含义 |
 | --- | --- | --- |
