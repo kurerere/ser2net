@@ -14,6 +14,22 @@ Windows 交叉编译：
 GOOS=windows GOARCH=amd64 go build -o ser2net.exe ./cmd/ser2net
 ```
 
+## Release
+
+推送 `v*` 格式的 tag 即触发 [release workflow](.github/workflows/release.yml)：先在 ubuntu/windows/macos 三个 runner 上跑 `go vet` 与 `go test -race ./...`，通过后交叉编译并发布六个平台的压缩包（Linux/macOS 为 tar.gz，Windows 为 zip，附 `ser2net_sha256sums.txt`）：
+
+| 平台 | x86-64 | arm64 |
+| --- | --- | --- |
+| Linux | `ser2net_<版本>_linux_amd64.tar.gz` | `ser2net_<版本>_linux_arm64.tar.gz` |
+| macOS | `ser2net_<版本>_darwin_amd64.tar.gz` | `ser2net_<版本>_darwin_arm64.tar.gz` |
+| Windows | `ser2net_<版本>_windows_amd64.zip` | `ser2net_<版本>_windows_arm64.zip` |
+
+```sh
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+发布包内二进制通过 `-ldflags -X main.version` 写入版本号，启动日志的 `version` 字段可核对；本地构建显示 `dev`。
+
 ## 用法
 
 ```sh
@@ -65,6 +81,7 @@ Windows 后端使用 overlapped I/O，读取超时由 `SetReadDeadline` 控制�
 `-device` 默认 `auto`，启动和每次重连时自动扫描串口：
 
 - Linux 扫描 `/dev/ttyUSB*` 与 `/dev/ttyACM*`。
+- macOS 扫描 `/dev/cu.usbserial*`（FTDI）、`/dev/cu.usbmodem*`（CDC ACM）、`/dev/cu.wchusbserial*`（CH340/CH341）、`/dev/cu.SLAB_USBtoUART*`（CP210x）与 `/dev/cu.PL2303*`（Prolific）；使用 cu.* callout 设备，打开不阻塞载波检测。
 - Windows 枚举当前存在的 COM 口，存在 USB 串口时优先使用 USB 串口，否则使用全部 COM 口；按 COM 号升序排列。
 - 打开失败、连接断开或 USB 重新枚举后，按重试间隔重新扫描，可跟随 COM 号变化。
 - 存在多个串口设备时按顺序选用第一个能打开的；需要固定设备时显式指定 `-device`，显式指定时不扫描。
@@ -122,7 +139,7 @@ Windows 下 Docker Desktop 的 Linux 容器不能直接映射 COM 口，直接�
 
 自动探测依赖设备输出。设备静默时，启动自动探测和点击 Web 页面“自动探测”都会主动发送一次回车探测，探测内容在候选切换时重放；在 telnet 中按一次回车也可触发扫描。扫描期收到的客户端输入会在当前及后续候选参数上重放以触发设备输出，锁定后停止；错误波特率下可能向设备发送若干乱码字符。
 
-自动探测面向文本控制台输出（shell、日志）。二进制协议、固定帧格式或需要可靠双向传输的场景请使用 `-serial` 固定参数。5-7 数据位、M/S 校验、`TIOCGICOUNT` 计数是否生效取决于串口驱动；部分 USB 串口驱动不提供计数，此时退回文本比例判断。
+自动探测面向文本控制台输出（shell、日志）。二进制协议、固定帧格式或需要可靠双向传输的场景请使用 `-serial` 固定参数。macOS 无串口错误计数接口，且 termios 不支持 M/S 校验（指定时报错）；macOS 下自动探测始终按文本比例判断。macOS 高于 230400 的波特率通过 `IOSSIOSPEED` ioctl 下发，取决于 USB 串口驱动是否实现该 ioctl（WCH/FTDI/Silicon Labs/Prolific 驱动均支持；CDC ACM 的波特率仅作 advisory 由固件忽略）。5-7 数据位、M/S 校验、`TIOCGICOUNT` 计数是否生效取决于串口驱动；部分 USB 串口驱动不提供计数，此时退回文本比例判断。
 
 ## 多客户端
 

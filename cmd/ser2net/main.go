@@ -18,6 +18,9 @@ import (
 	"github.com/kurerere/ser2net/internal/web"
 )
 
+// version is stamped by release builds via -ldflags "-X main.version=...".
+var version = "dev"
+
 func main() {
 	os.Exit(run())
 }
@@ -115,7 +118,7 @@ func run() int {
 			}
 		}()
 	}
-	logger.Info("server started", "listen", srv.Addr().String(), "device", *device, "raw", *raw)
+	logger.Info("server started", "version", version, "listen", srv.Addr().String(), "device", *device, "raw", *raw)
 	serveErr := srv.Serve(ctx)
 	if webSrv != nil {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
