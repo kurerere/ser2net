@@ -45,6 +45,7 @@ type Settings struct {
 }
 
 type Status struct {
+	Enabled   bool         `json:"enabled"`
 	Device    string       `json:"device"`
 	Connected bool         `json:"connected"`
 	Mode      string       `json:"mode"`
@@ -60,9 +61,10 @@ type ClientInfo struct {
 }
 
 type controlCmd struct {
-	auto  bool
-	cfg   serial.Config
-	reply chan error
+	auto    bool
+	cfg     serial.Config
+	enabled *bool
+	reply   chan error
 }
 
 const (
@@ -74,8 +76,9 @@ const (
 )
 
 var (
-	errLinkClosed   = errors.New("bridge: link closed")
-	errLinkNotReady = errors.New("bridge: link not ready")
+	errLinkClosed      = errors.New("bridge: link closed")
+	errLinkNotReady    = errors.New("bridge: link not ready")
+	errServiceDisabled = errors.New("bridge: service disabled")
 )
 
 type Server struct {
@@ -160,7 +163,7 @@ func New(settings Settings) (*Server, error) {
 		log:        settings.Logger,
 		retryDelay: settings.RetryDelay,
 		ln:         ln,
-		hub:        &hub{clients: make(map[*client]struct{})},
+		hub:        &hub{clients: make(map[*client]struct{}), enabled: true},
 		control:    make(chan controlCmd),
 		device:     settings.DevicePath,
 	}
@@ -186,17 +189,23 @@ func (s *Server) Status() Status {
 	cfg := s.config
 	locked := s.locked
 	s.stateMu.RUnlock()
+	enabled, clients := s.hub.snapshot()
+	if !enabled {
+		connected = false
+		locked = false
+	}
 	mode := "auto"
 	if manual {
 		mode = "manual"
 	}
 	return Status{
+		Enabled:   enabled,
 		Device:    device,
 		Connected: connected,
 		Mode:      mode,
 		Config:    cfg.String(),
 		Locked:    locked && !manual,
-		Clients:   s.hub.list(),
+		Clients:   clients,
 	}
 }
 
@@ -209,6 +218,10 @@ func (s *Server) SetConfig(ctx context.Context, cfg serial.Config) error {
 
 func (s *Server) SetAuto(ctx context.Context) error {
 	return s.sendControl(ctx, controlCmd{auto: true})
+}
+
+func (s *Server) SetEnabled(ctx context.Context, enabled bool) error {
+	return s.sendControl(ctx, controlCmd{enabled: &enabled})
 }
 
 func (s *Server) sendControl(ctx context.Context, cmd controlCmd) error {
@@ -271,6 +284,7 @@ func (s *Server) acceptLoop() error {
 type link struct {
 	mu           sync.Mutex
 	dev          serial.Device
+	dead         atomic.Bool
 	closed       bool
 	ready        bool
 	probe        []byte
@@ -278,10 +292,14 @@ type link struct {
 	probeLimit   int
 }
 
+func (l *link) invalidate() {
+	l.dead.Store(true)
+}
+
 func (l *link) write(p []byte) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.closed {
+	if l.closed || l.dead.Load() {
 		return errLinkClosed
 	}
 	if !l.ready {
@@ -313,7 +331,7 @@ func appendProbeTail(dst, p []byte) []byte {
 func (l *link) replayProbe() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.closed {
+	if l.closed || l.dead.Load() {
 		return errLinkClosed
 	}
 	if l.ready || len(l.probe) == 0 || l.probeReplays >= l.probeLimit {
@@ -388,10 +406,46 @@ func (l *link) close() error {
 type hub struct {
 	mu      sync.Mutex
 	clients map[*client]struct{}
+	enabled bool
 	wg      sync.WaitGroup
 }
 
-func (h *hub) list() []ClientInfo {
+func (h *hub) isEnabled() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.enabled
+}
+
+// setEnabled 开启或关闭接入；关闭时踢掉全部已连接客户端并返回被踢数量及状态是否变化。
+func (h *hub) setEnabled(enabled bool) (int, bool) {
+	h.mu.Lock()
+	changed := h.enabled != enabled
+	h.enabled = enabled
+	if enabled {
+		h.mu.Unlock()
+		return 0, changed
+	}
+	clients := slices.Collect(maps.Keys(h.clients))
+	clear(h.clients)
+	h.mu.Unlock()
+	for _, c := range clients {
+		c.close()
+	}
+	return len(clients), changed
+}
+
+func (h *hub) add(c *client) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.enabled {
+		return false
+	}
+	h.clients[c] = struct{}{}
+	h.wg.Add(2)
+	return true
+}
+
+func (h *hub) snapshot() (bool, []ClientInfo) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	clients := make([]ClientInfo, 0, len(h.clients))
@@ -407,7 +461,11 @@ func (h *hub) list() []ClientInfo {
 		}
 		return cmp.Compare(a.Port, b.Port)
 	})
-	return clients
+	return h.enabled, clients
+}
+
+func (h *hub) wait() {
+	h.wg.Wait()
 }
 
 func (h *hub) remove(c *client) {
@@ -501,13 +559,14 @@ func (s *Server) handleConn(conn net.Conn) {
 			ConnectedAt: time.Now(),
 		},
 	}
+	if !s.hub.add(c) {
+		_ = conn.Close()
+		s.log.Debug("client rejected", "remote", remote)
+		return
+	}
 	if s.mode == ModeTelnet {
 		c.out <- telnet.Greeting()
 	}
-	s.hub.mu.Lock()
-	s.hub.clients[c] = struct{}{}
-	s.hub.wg.Add(2)
-	s.hub.mu.Unlock()
 	s.log.Info("client connected", "remote", remote)
 	go func() {
 		defer s.hub.wg.Done()
@@ -617,12 +676,37 @@ func (s *Server) runSerial(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
+		if !s.hub.isEnabled() {
+			if !s.waitEnabled(ctx) {
+				return
+			}
+			continue
+		}
 		_ = s.runSession(ctx)
 		if ctx.Err() != nil {
 			return
 		}
+		if !s.hub.isEnabled() {
+			// 排空关闭前遗留的客户端协程，再允许重新开启。
+			s.hub.wait()
+			continue
+		}
 		if !s.waitRetry(ctx) {
 			return
+		}
+	}
+}
+
+func (s *Server) waitEnabled(ctx context.Context) bool {
+	for {
+		if s.hub.isEnabled() {
+			return true
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case cmd := <-s.control:
+			cmd.reply <- s.applyOfflineControl(cmd)
 		}
 	}
 }
@@ -638,11 +722,18 @@ func (s *Server) waitRetry(ctx context.Context) bool {
 			return true
 		case cmd := <-s.control:
 			cmd.reply <- s.applyOfflineControl(cmd)
+			if !s.hub.isEnabled() {
+				return true
+			}
 		}
 	}
 }
 
 func (s *Server) applyOfflineControl(cmd controlCmd) error {
+	if cmd.enabled != nil {
+		s.setEnabled(*cmd.enabled)
+		return nil
+	}
 	if cmd.auto {
 		if err := s.validateAuto(); err != nil {
 			return err
@@ -727,16 +818,7 @@ func (s *Server) runSession(ctx context.Context) error {
 	s.config = cfg
 	s.locked = false
 	s.stateMu.Unlock()
-	defer func() {
-		s.link.CompareAndSwap(l, nil)
-		if err := l.close(); err != nil {
-			s.log.Debug("close serial device failed", "err", err)
-		}
-		s.stateMu.Lock()
-		s.connected = false
-		s.locked = false
-		s.stateMu.Unlock()
-	}()
+	defer s.closeLink(l)
 
 	var det *autobaud.Detector
 	if manual {
@@ -825,6 +907,16 @@ func (s *Server) drainControl(l *link, det *autobaud.Detector) (*autobaud.Detect
 }
 
 func (s *Server) applySessionControl(l *link, det *autobaud.Detector, cmd controlCmd) (*autobaud.Detector, error) {
+	if cmd.enabled != nil {
+		if *cmd.enabled {
+			s.setEnabled(true)
+			cmd.reply <- nil
+			return det, nil
+		}
+		s.disableSession(l)
+		cmd.reply <- nil
+		return nil, errServiceDisabled
+	}
 	if cmd.auto {
 		if err := s.validateAuto(); err != nil {
 			cmd.reply <- err
@@ -840,6 +932,48 @@ func (s *Server) applySessionControl(l *link, det *autobaud.Detector, cmd contro
 		return nil, err
 	}
 	return nil, nil
+}
+
+func (s *Server) setEnabled(enabled bool) {
+	if enabled {
+		_, changed := s.hub.setEnabled(true)
+		if changed {
+			s.log.Info("service enabled")
+		}
+		return
+	}
+	s.disableService()
+	s.hub.wait()
+}
+
+func (s *Server) disableService() {
+	kicked, changed := s.hub.setEnabled(false)
+	if changed {
+		s.log.Info("service disabled", "kicked", kicked)
+	}
+}
+
+// disableSession 关闭接入并立即让当前会话失效；设备关闭与旧客户端回收由
+// runSession 收尾和 runSerial 在回复后完成，避免阻塞控制响应。
+func (s *Server) disableSession(l *link) {
+	l.invalidate()
+	s.disableService()
+	s.link.CompareAndSwap(l, nil)
+	s.stateMu.Lock()
+	s.connected = false
+	s.locked = false
+	s.stateMu.Unlock()
+}
+
+func (s *Server) closeLink(l *link) {
+	s.link.CompareAndSwap(l, nil)
+	if err := l.close(); err != nil {
+		s.log.Debug("close serial device failed", "err", err)
+	}
+	s.stateMu.Lock()
+	s.connected = false
+	s.locked = false
+	s.stateMu.Unlock()
 }
 
 func (s *Server) switchToManual(l *link, cfg serial.Config) error {

@@ -16,11 +16,13 @@ import (
 )
 
 type fakeController struct {
-	status    bridge.Status
-	cfgCalls  []serial.Config
-	autoCalls int
-	cfgErr    error
-	autoErr   error
+	status       bridge.Status
+	cfgCalls     []serial.Config
+	autoCalls    int
+	enabledCalls []bool
+	cfgErr       error
+	autoErr      error
+	enabledErr   error
 }
 
 func (f *fakeController) Status() bridge.Status { return f.status }
@@ -43,6 +45,19 @@ func (f *fakeController) SetAuto(ctx context.Context) error {
 	}
 	f.status.Mode = "auto"
 	f.status.Locked = false
+	return nil
+}
+
+func (f *fakeController) SetEnabled(ctx context.Context, enabled bool) error {
+	f.enabledCalls = append(f.enabledCalls, enabled)
+	if f.enabledErr != nil {
+		return f.enabledErr
+	}
+	f.status.Enabled = enabled
+	if !enabled {
+		f.status.Connected = false
+		f.status.Clients = []bridge.ClientInfo{}
+	}
 	return nil
 }
 
@@ -96,7 +111,7 @@ func TestIndex(t *testing.T) {
 		t.Fatalf("X-Content-Type-Options = %q", got)
 	}
 	body := rec.Body.String()
-	for _, want := range []string{"<title>ser2net</title>", "应用", "自动探测", "客户端连接"} {
+	for _, want := range []string{"<title>ser2net</title>", "应用", "自动探测", "客户端连接", "总开关"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body missing %q", want)
 		}
@@ -109,6 +124,7 @@ func TestIndex(t *testing.T) {
 func TestStatus(t *testing.T) {
 	connected := time.Date(2026, time.December, 15, 8, 30, 0, 0, time.UTC)
 	want := bridge.Status{
+		Enabled:   true,
 		Device:    "/dev/ttyUSB0",
 		Connected: true,
 		Mode:      "manual",
@@ -132,10 +148,14 @@ func TestStatus(t *testing.T) {
 		t.Fatalf("status = %+v, want %+v", got, want)
 	}
 	var raw struct {
+		Enabled *bool                        `json:"enabled"`
 		Clients []map[string]json.RawMessage `json:"clients"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
 		t.Fatalf("decode raw status: %v", err)
+	}
+	if raw.Enabled == nil || !*raw.Enabled {
+		t.Errorf("enabled missing or false: %s", rec.Body.String())
 	}
 	if len(raw.Clients) != len(want.Clients) {
 		t.Fatalf("clients array length = %d, want %d", len(raw.Clients), len(want.Clients))
@@ -266,6 +286,80 @@ func TestSetAuto(t *testing.T) {
 	}
 }
 
+func TestSetEnabled(t *testing.T) {
+	initial := bridge.Status{
+		Enabled:   true,
+		Device:    "/dev/ttyUSB0",
+		Connected: true,
+		Mode:      "manual",
+		Config:    "115200:8N1",
+		Clients: []bridge.ClientInfo{
+			{Address: "127.0.0.1", Port: 41002, ConnectedAt: time.Date(2026, time.December, 15, 9, 10, 0, 0, time.UTC)},
+		},
+	}
+	c := &fakeController{status: initial}
+	rec := doRequest(t, Handler(c), http.MethodPost, "/api/enabled", `{"enabled":false}`, "application/json")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	requireJSON(t, rec)
+	if len(c.enabledCalls) != 1 || c.enabledCalls[0] != false {
+		t.Fatalf("SetEnabled calls = %v, want [false]", c.enabledCalls)
+	}
+	var got bridge.Status
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	if got.Enabled {
+		t.Fatalf("response status enabled = true, want false")
+	}
+	if got.Connected || len(got.Clients) != 0 {
+		t.Fatalf("response status still connected: %+v", got)
+	}
+
+	rec = doRequest(t, Handler(c), http.MethodPost, "/api/enabled", `{"enabled":true}`, "application/json")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if len(c.enabledCalls) != 2 || c.enabledCalls[1] != true {
+		t.Fatalf("SetEnabled calls = %v, want [false true]", c.enabledCalls)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	if !got.Enabled {
+		t.Fatalf("response status enabled = false, want true")
+	}
+}
+
+func TestEnabledRejectsBadInput(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{name: "missing enabled", body: `{}`},
+		{name: "null enabled", body: `{"enabled":null}`},
+		{name: "wrong type", body: `{"enabled":"false"}`},
+		{name: "invalid json", body: `{"enabled":`},
+		{name: "trailing data", body: `{"enabled":true} extra`},
+		{name: "body too large", body: `{"enabled":true,"pad":"` + strings.Repeat("a", 5000) + `"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := &fakeController{}
+			rec := doRequest(t, Handler(c), http.MethodPost, "/api/enabled", tc.body, "application/json")
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, want 400; body = %s", rec.Code, rec.Body.String())
+			}
+			requireJSON(t, rec)
+			_ = decodeError(t, rec)
+			if len(c.enabledCalls) != 0 {
+				t.Fatalf("SetEnabled called %d times, want 0", len(c.enabledCalls))
+			}
+		})
+	}
+}
+
 func TestControllerErrors(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -273,6 +367,7 @@ func TestControllerErrors(t *testing.T) {
 		body       string
 		cfgErr     error
 		autoErr    error
+		enabledErr error
 		wantCode   int
 		wantErrMsg string
 	}{
@@ -306,10 +401,26 @@ func TestControllerErrors(t *testing.T) {
 			wantCode:   http.StatusGatewayTimeout,
 			wantErrMsg: context.DeadlineExceeded.Error(),
 		},
+		{
+			name:       "enabled error",
+			path:       "/api/enabled",
+			body:       `{"enabled":false}`,
+			enabledErr: errors.New("switch failed"),
+			wantCode:   http.StatusInternalServerError,
+			wantErrMsg: "switch failed",
+		},
+		{
+			name:       "enabled deadline",
+			path:       "/api/enabled",
+			body:       `{"enabled":false}`,
+			enabledErr: context.DeadlineExceeded,
+			wantCode:   http.StatusGatewayTimeout,
+			wantErrMsg: context.DeadlineExceeded.Error(),
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			c := &fakeController{cfgErr: tc.cfgErr, autoErr: tc.autoErr}
+			c := &fakeController{cfgErr: tc.cfgErr, autoErr: tc.autoErr, enabledErr: tc.enabledErr}
 			rec := doRequest(t, Handler(c), http.MethodPost, tc.path, tc.body, "application/json")
 			if rec.Code != tc.wantCode {
 				t.Fatalf("status = %d, want %d; body = %s", rec.Code, tc.wantCode, rec.Body.String())
@@ -327,6 +438,7 @@ func TestMethodNotAllowed(t *testing.T) {
 	cases := []struct{ method, target string }{
 		{http.MethodGet, "/api/config"},
 		{http.MethodGet, "/api/auto"},
+		{http.MethodGet, "/api/enabled"},
 		{http.MethodPost, "/api/status"},
 	}
 	for _, tc := range cases {

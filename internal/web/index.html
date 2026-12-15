@@ -54,11 +54,67 @@ body {
   margin: 0 auto;
   padding: 28px 16px 40px;
 }
+.page-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
 h1 {
-  margin: 0 0 16px;
+  margin: 0;
   font-size: 20px;
   font-weight: 600;
   letter-spacing: -0.01em;
+}
+.power {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+.switch {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex: none;
+  width: 44px;
+  height: 26px;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--control);
+  cursor: pointer;
+  transition: background-color 0.15s, border-color 0.15s;
+}
+.switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--muted);
+  transition: transform 0.15s, background-color 0.15s;
+}
+.switch:checked {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.switch:checked::after {
+  transform: translateX(18px);
+  background: var(--accent-ink);
+}
+.switch:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.switch:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 .card {
   margin: 0;
@@ -143,6 +199,7 @@ h1 {
   background: var(--dot-off);
 }
 .dot[data-state="off"] { background: var(--dot-off); }
+.dot[data-state="disabled"] { background: var(--danger); }
 .dot[data-state="manual"] { background: var(--dot-manual); }
 .dot[data-state="scan"] { background: var(--dot-scan); }
 .dot[data-state="locked"] { background: var(--dot-locked); }
@@ -210,7 +267,10 @@ button:disabled {
 </head>
 <body>
 <main class="page">
-  <h1>ser2net</h1>
+  <header class="page-head">
+    <h1>ser2net</h1>
+    <label class="power" for="power"><span>总开关</span><input id="power" class="switch" type="checkbox" role="switch" checked disabled></label>
+  </header>
   <section class="card" aria-label="状态">
     <dl class="status">
       <div>
@@ -219,7 +279,7 @@ button:disabled {
       </div>
       <div>
         <dt>状态</dt>
-        <dd><span class="state"><span id="dot" class="dot" data-state="off" aria-hidden="true"></span><span id="state">—</span></span></dd>
+        <dd><span class="state"><span id="dot" class="dot" data-state="off" aria-hidden="true"></span><span id="state" aria-live="polite">—</span></span></dd>
       </div>
       <div>
         <dt>当前参数</dt>
@@ -301,6 +361,7 @@ button:disabled {
 <script>
 const $ = (id) => document.getElementById(id);
 const form = $("form");
+const power = $("power");
 const baud = $("baud");
 const dataBits = $("dataBits");
 const parity = $("parity");
@@ -312,6 +373,9 @@ const clientList = $("client-list");
 const clientEmpty = $("client-empty");
 
 let busy = false;
+let serviceEnabled = true;
+let actionSeq = 0;
+let pollInFlight = false;
 let opError = "";
 let pollError = "";
 
@@ -325,10 +389,19 @@ function renderError() {
   errorEl.hidden = msg === "";
 }
 
+function syncControls() {
+  applyBtn.disabled = busy || !serviceEnabled;
+  autoBtn.disabled = busy || !serviceEnabled;
+  baud.disabled = !serviceEnabled;
+  dataBits.disabled = !serviceEnabled;
+  parity.disabled = !serviceEnabled;
+  stopBits.disabled = !serviceEnabled;
+  power.disabled = busy;
+}
+
 function setBusy(value) {
   busy = value;
-  applyBtn.disabled = value;
-  autoBtn.disabled = value;
+  syncControls();
 }
 
 function formatDuration(value) {
@@ -378,13 +451,19 @@ function renderClients(clients) {
 }
 
 function renderStatus(s) {
-  $("device").textContent = s.device === "auto" ? "自动扫描" : (s.device || "—");
-  $("config").textContent = s.connected && s.mode === "auto" && !s.locked ? "—" : (s.config || "—");
+  serviceEnabled = s.enabled !== false;
+  power.checked = serviceEnabled;
+  syncControls();
+  $("device").textContent = !serviceEnabled ? "—" : (s.device === "auto" ? "自动扫描" : (s.device || "—"));
+  $("config").textContent = !serviceEnabled ? "—" : (s.connected && s.mode === "auto" && !s.locked ? "—" : (s.config || "—"));
   $("clients").textContent = String((s.clients || []).length);
   renderClients(s.clients);
   let state = "off";
   let label = "未连接";
-  if (s.connected) {
+  if (!serviceEnabled) {
+    state = "disabled";
+    label = "已关闭";
+  } else if (s.connected) {
     if (s.mode === "manual") {
       state = "manual";
       label = "手动";
@@ -426,7 +505,8 @@ async function request(url, options) {
 }
 
 async function runAction(url, options) {
-  if (busy) return;
+  if (busy) return false;
+  actionSeq++;
   setBusy(true);
   opError = "";
   pollError = "";
@@ -435,9 +515,11 @@ async function runAction(url, options) {
     const s = await request(url, options);
     renderStatus(s);
     fillForm(s);
+    return true;
   } catch (err) {
     opError = errorText(err);
     renderError();
+    return false;
   } finally {
     setBusy(false);
   }
@@ -455,15 +537,21 @@ async function loadInitial() {
 }
 
 async function pollStatus() {
-  if (busy) return;
+  if (busy || pollInFlight) return;
+  pollInFlight = true;
+  const seq = actionSeq;
   try {
     const s = await request("/api/status", { cache: "no-store" });
+    if (busy || seq !== actionSeq) return;
     renderStatus(s);
     pollError = "";
     renderError();
   } catch (err) {
+    if (busy || seq !== actionSeq) return;
     pollError = errorText(err);
     renderError();
+  } finally {
+    pollInFlight = false;
   }
 }
 
@@ -480,6 +568,16 @@ form.addEventListener("submit", (e) => {
 
 autoBtn.addEventListener("click", () => {
   runAction("/api/auto", { method: "POST" });
+});
+
+power.addEventListener("change", async () => {
+  const enabled = power.checked;
+  const ok = await runAction("/api/enabled", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled }),
+  });
+  if (!ok) power.checked = serviceEnabled;
 });
 
 loadInitial();
