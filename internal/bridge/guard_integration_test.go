@@ -27,28 +27,28 @@ func TestInputGuardRawExitAndCtrlD(t *testing.T) {
 	waitClosed(t, opened, "device open")
 
 	c1 := dial(t, rs.srv.Addr().String())
-	waitStatus(t, rs.srv, func(st Status) bool { return st.Clients == 1 })
+	waitStatus(t, rs.srv, func(st Status) bool { return len(st.Clients) == 1 })
 	writeAll(t, c1, []byte("ok\rexit\r\n"))
 	if got := readExact(t, master, 3, 2*time.Second); string(got) != "ok\r" {
 		t.Fatalf("serial data before exit = %q, want ok CR", got)
 	}
 	expectNoRead(t, master, 150*time.Millisecond)
 	expectClosed(t, c1)
-	waitStatus(t, rs.srv, func(st Status) bool { return st.Clients == 0 })
+	waitStatus(t, rs.srv, func(st Status) bool { return len(st.Clients) == 0 })
 
 	c2 := dial(t, rs.srv.Addr().String())
-	waitStatus(t, rs.srv, func(st Status) bool { return st.Clients == 1 })
+	waitStatus(t, rs.srv, func(st Status) bool { return len(st.Clients) == 1 })
 	writeAll(t, c2, []byte("hi\x04"))
 	if got := readExact(t, master, 2, 2*time.Second); string(got) != "hi" {
 		t.Fatalf("serial data before Ctrl-D = %q, want hi", got)
 	}
 	expectNoRead(t, master, 150*time.Millisecond)
 	expectClosed(t, c2)
-	waitStatus(t, rs.srv, func(st Status) bool { return st.Clients == 0 })
+	waitStatus(t, rs.srv, func(st Status) bool { return len(st.Clients) == 0 })
 
 	// The server stays alive after guard-triggered disconnects.
 	c3 := dial(t, rs.srv.Addr().String())
-	waitStatus(t, rs.srv, func(st Status) bool { return st.Clients == 1 })
+	waitStatus(t, rs.srv, func(st Status) bool { return len(st.Clients) == 1 })
 	writeAll(t, c3, []byte("ok\r"))
 	if got := readExact(t, master, 3, 2*time.Second); string(got) != "ok\r" {
 		t.Fatalf("serial input after guard close = %q, want ok CR", got)
@@ -81,7 +81,7 @@ func TestInputGuardPerClientState(t *testing.T) {
 
 	c1 := dial(t, rs.srv.Addr().String())
 	c2 := dial(t, rs.srv.Addr().String())
-	waitStatus(t, rs.srv, func(st Status) bool { return st.Clients == 2 })
+	waitStatus(t, rs.srv, func(st Status) bool { return len(st.Clients) == 2 })
 
 	// c1 starts an ambiguous exit line; c2's identical-looking suffix is independent.
 	writeAll(t, c1, []byte("ex"))
@@ -95,7 +95,7 @@ func TestInputGuardPerClientState(t *testing.T) {
 	writeAll(t, c1, []byte("it\r"))
 	expectClosed(t, c1)
 	expectNoRead(t, master, 150*time.Millisecond)
-	waitStatus(t, rs.srv, func(st Status) bool { return st.Clients == 1 })
+	waitStatus(t, rs.srv, func(st Status) bool { return len(st.Clients) == 1 })
 
 	writeAll(t, c2, []byte("still\r"))
 	if got := readExact(t, master, 6, 2*time.Second); string(got) != "still\r" {
@@ -135,7 +135,7 @@ func TestInputGuardTelnetNoticeAndClose(t *testing.T) {
 			t.Fatalf("greeting mismatch: %v", greeting)
 		}
 	}
-	waitStatus(t, rs.srv, func(st Status) bool { return st.Clients == 2 })
+	waitStatus(t, rs.srv, func(st Status) bool { return len(st.Clients) == 2 })
 
 	// The discard notice goes only to the client that triggered it.
 	writeAll(t, c1, []byte("  \x01"))
@@ -156,7 +156,7 @@ func TestInputGuardTelnetNoticeAndClose(t *testing.T) {
 	}
 	expectNoRead(t, master, 150*time.Millisecond)
 	expectClosed(t, c1)
-	waitStatus(t, rs.srv, func(st Status) bool { return st.Clients == 1 })
+	waitStatus(t, rs.srv, func(st Status) bool { return len(st.Clients) == 1 })
 
 	writeAll(t, c2, []byte("ok\r"))
 	if got := readExact(t, master, 3, 2*time.Second); string(got) != "ok\r" {

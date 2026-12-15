@@ -2,6 +2,7 @@ package bridge
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -43,12 +45,18 @@ type Settings struct {
 }
 
 type Status struct {
-	Device    string `json:"device"`
-	Connected bool   `json:"connected"`
-	Mode      string `json:"mode"`
-	Config    string `json:"config"`
-	Locked    bool   `json:"locked"`
-	Clients   int    `json:"clients"`
+	Device    string       `json:"device"`
+	Connected bool         `json:"connected"`
+	Mode      string       `json:"mode"`
+	Config    string       `json:"config"`
+	Locked    bool         `json:"locked"`
+	Clients   []ClientInfo `json:"clients"`
+}
+
+type ClientInfo struct {
+	Address     string    `json:"address"`
+	Port        int       `json:"port"`
+	ConnectedAt time.Time `json:"connected_at"`
 }
 
 type controlCmd struct {
@@ -188,7 +196,7 @@ func (s *Server) Status() Status {
 		Mode:      mode,
 		Config:    cfg.String(),
 		Locked:    locked && !manual,
-		Clients:   s.hub.count(),
+		Clients:   s.hub.list(),
 	}
 }
 
@@ -383,10 +391,23 @@ type hub struct {
 	wg      sync.WaitGroup
 }
 
-func (h *hub) count() int {
+func (h *hub) list() []ClientInfo {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return len(h.clients)
+	clients := make([]ClientInfo, 0, len(h.clients))
+	for c := range h.clients {
+		clients = append(clients, c.info)
+	}
+	slices.SortFunc(clients, func(a, b ClientInfo) int {
+		if c := a.ConnectedAt.Compare(b.ConnectedAt); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Address, b.Address); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Port, b.Port)
+	})
+	return clients
 }
 
 func (h *hub) remove(c *client) {
@@ -431,6 +452,7 @@ type client struct {
 	out  chan []byte
 	done chan struct{}
 	once sync.Once
+	info ClientInfo
 }
 
 func (c *client) close() {
@@ -449,12 +471,35 @@ func (c *client) trySend(p []byte) bool {
 	}
 }
 
+func parseRemoteAddr(raw string) (string, int) {
+	host, portStr, err := net.SplitHostPort(raw)
+	if err != nil {
+		return raw, 0
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		return host, 0
+	}
+	return host, port
+}
+
 func (s *Server) handleConn(conn net.Conn) {
-	remote := conn.RemoteAddr().String()
+	remote := ""
+	address := ""
+	port := 0
+	if addr := conn.RemoteAddr(); addr != nil {
+		remote = addr.String()
+		address, port = parseRemoteAddr(remote)
+	}
 	c := &client{
 		conn: conn,
 		out:  make(chan []byte, clientQueue),
 		done: make(chan struct{}),
+		info: ClientInfo{
+			Address:     address,
+			Port:        port,
+			ConnectedAt: time.Now(),
+		},
 	}
 	if s.mode == ModeTelnet {
 		c.out <- telnet.Greeting()

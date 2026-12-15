@@ -101,7 +101,7 @@ func TestSetAutoRejectedInFixedMode(t *testing.T) {
 	}
 
 	c := dial(t, rs.srv.Addr().String())
-	waitStatus(t, rs.srv, func(st Status) bool { return st.Clients == 1 })
+	waitStatus(t, rs.srv, func(st Status) bool { return len(st.Clients) == 1 })
 	writeAll(t, master, []byte("OUT1"))
 	if got := readExact(t, c, 4, 2*time.Second); string(got) != "OUT1" {
 		t.Fatalf("client read = %q", got)
@@ -158,7 +158,7 @@ func TestRuntimeModeSwitch(t *testing.T) {
 	}
 
 	c := dial(t, rs.srv.Addr().String())
-	waitStatus(t, rs.srv, func(st Status) bool { return st.Clients == 1 })
+	waitStatus(t, rs.srv, func(st Status) bool { return len(st.Clients) == 1 })
 	writeAll(t, master, []byte("OUT1"))
 	if got := readExact(t, c, 4, 2*time.Second); string(got) != "OUT1" {
 		t.Fatalf("client read = %q", got)

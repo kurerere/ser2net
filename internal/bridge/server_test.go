@@ -498,7 +498,7 @@ func TestAutoModeStartupProbeReplaysAndLocks(t *testing.T) {
 	waitClosed(t, opened, "device open")
 
 	c := dial(t, rs.srv.Addr().String())
-	waitStatus(t, rs.srv, func(st Status) bool { return st.Clients == 1 })
+	waitStatus(t, rs.srv, func(st Status) bool { return len(st.Clients) == 1 })
 
 	// The startup probe is written first; the candidate switch replays it in order.
 	if got := readExact(t, master, 2, 2*time.Second); string(got) != "\r\n" {
@@ -709,7 +709,7 @@ func TestAutoScanDelayedDevice(t *testing.T) {
 	}
 
 	c := dial(t, rs.srv.Addr().String())
-	waitStatus(t, rs.srv, func(st Status) bool { return st.Clients == 1 })
+	waitStatus(t, rs.srv, func(st Status) bool { return len(st.Clients) == 1 })
 	writeAll(t, master, []byte("OUT1"))
 	if got := readExact(t, c, 4, 2*time.Second); string(got) != "OUT1" {
 		t.Fatalf("client read = %q", got)
@@ -782,7 +782,7 @@ func TestAutoScanReconnectSwitchesDevice(t *testing.T) {
 	}
 
 	c := dial(t, rs.srv.Addr().String())
-	waitStatus(t, rs.srv, func(st Status) bool { return st.Clients == 1 })
+	waitStatus(t, rs.srv, func(st Status) bool { return len(st.Clients) == 1 })
 	writeAll(t, master1, []byte("OUT1"))
 	if got := readExact(t, c, 4, 2*time.Second); string(got) != "OUT1" {
 		t.Fatalf("client read from first device = %q", got)
@@ -797,8 +797,8 @@ func TestAutoScanReconnectSwitchesDevice(t *testing.T) {
 	st = waitStatus(t, rs.srv, func(st Status) bool {
 		return st.Connected && st.Device == slave2
 	})
-	if st.Clients != 1 {
-		t.Fatalf("clients after reconnect = %d, want 1", st.Clients)
+	if len(st.Clients) != 1 {
+		t.Fatalf("clients after reconnect = %d, want 1", len(st.Clients))
 	}
 
 	writeAll(t, master2, []byte("OUT2"))
@@ -840,7 +840,7 @@ func TestExplicitDeviceDoesNotScan(t *testing.T) {
 	}
 
 	c := dial(t, rs.srv.Addr().String())
-	waitStatus(t, rs.srv, func(st Status) bool { return st.Clients == 1 })
+	waitStatus(t, rs.srv, func(st Status) bool { return len(st.Clients) == 1 })
 	writeAll(t, master, []byte("OUT1"))
 	if got := readExact(t, c, 4, 2*time.Second); string(got) != "OUT1" {
 		t.Fatalf("client read = %q", got)

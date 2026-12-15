@@ -6,8 +6,10 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/kurerere/ser2net/internal/bridge"
 	"github.com/kurerere/ser2net/internal/serial"
@@ -94,7 +96,7 @@ func TestIndex(t *testing.T) {
 		t.Fatalf("X-Content-Type-Options = %q", got)
 	}
 	body := rec.Body.String()
-	for _, want := range []string{"<title>ser2net</title>", "应用", "自动探测"} {
+	for _, want := range []string{"<title>ser2net</title>", "应用", "自动探测", "客户端连接"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("body missing %q", want)
 		}
@@ -105,13 +107,17 @@ func TestIndex(t *testing.T) {
 }
 
 func TestStatus(t *testing.T) {
+	connected := time.Date(2026, time.December, 15, 8, 30, 0, 0, time.UTC)
 	want := bridge.Status{
 		Device:    "/dev/ttyUSB0",
 		Connected: true,
 		Mode:      "manual",
 		Config:    "115200:8N1",
 		Locked:    false,
-		Clients:   2,
+		Clients: []bridge.ClientInfo{
+			{Address: "192.168.1.10", Port: 50001, ConnectedAt: connected},
+			{Address: "192.168.1.11", Port: 50002, ConnectedAt: connected.Add(time.Second)},
+		},
 	}
 	rec := doRequest(t, Handler(&fakeController{status: want}), http.MethodGet, "/api/status", "", "")
 	if rec.Code != http.StatusOK {
@@ -122,8 +128,48 @@ func TestStatus(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode status: %v", err)
 	}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("status = %+v, want %+v", got, want)
+	}
+	var raw struct {
+		Clients []map[string]json.RawMessage `json:"clients"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("decode raw status: %v", err)
+	}
+	if len(raw.Clients) != len(want.Clients) {
+		t.Fatalf("clients array length = %d, want %d", len(raw.Clients), len(want.Clients))
+	}
+	for i, entry := range raw.Clients {
+		for _, key := range []string{"address", "port", "connected_at"} {
+			if _, ok := entry[key]; !ok {
+				t.Errorf("clients[%d] missing %q: %s", i, key, rec.Body.String())
+			}
+		}
+	}
+}
+
+func TestStatusEncodesEmptyClientsAsArray(t *testing.T) {
+	status := bridge.Status{
+		Device:    "/dev/ttyUSB0",
+		Connected: false,
+		Mode:      "auto",
+		Config:    "115200:8N1",
+		Clients:   []bridge.ClientInfo{},
+	}
+	rec := doRequest(t, Handler(&fakeController{status: status}), http.MethodGet, "/api/status", "", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	requireJSON(t, rec)
+	var raw struct {
+		Clients json.RawMessage `json:"clients"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+		t.Fatalf("decode status: %v", err)
+	}
+	if got := string(raw.Clients); got != "[]" {
+		t.Fatalf("clients JSON = %s, want []", got)
 	}
 }
 
@@ -134,7 +180,9 @@ func TestSetConfig(t *testing.T) {
 		Mode:      "auto",
 		Config:    "115200:8N1",
 		Locked:    true,
-		Clients:   1,
+		Clients: []bridge.ClientInfo{
+			{Address: "127.0.0.1", Port: 41000, ConnectedAt: time.Date(2026, time.December, 15, 9, 0, 0, 0, time.UTC)},
+		},
 	}
 	c := &fakeController{status: initial}
 	rec := doRequest(t, Handler(c), http.MethodPost, "/api/config", `{"config":"9600:7E2"}`, "application/json")
@@ -154,7 +202,7 @@ func TestSetConfig(t *testing.T) {
 	want.Mode = "manual"
 	want.Config = "9600:7E2"
 	want.Locked = false
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("response status = %+v, want %+v", got, want)
 	}
 }
@@ -194,7 +242,9 @@ func TestSetAuto(t *testing.T) {
 		Mode:      "manual",
 		Config:    "9600:8N1",
 		Locked:    false,
-		Clients:   1,
+		Clients: []bridge.ClientInfo{
+			{Address: "127.0.0.1", Port: 41001, ConnectedAt: time.Date(2026, time.December, 15, 9, 5, 0, 0, time.UTC)},
+		},
 	}
 	c := &fakeController{status: initial}
 	rec := doRequest(t, Handler(c), http.MethodPost, "/api/auto", "", "")
@@ -211,7 +261,7 @@ func TestSetAuto(t *testing.T) {
 	}
 	want := initial
 	want.Mode = "auto"
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("response status = %+v, want %+v", got, want)
 	}
 }
