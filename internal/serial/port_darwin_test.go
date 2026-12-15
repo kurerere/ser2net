@@ -58,6 +58,33 @@ func readDeadline(t *testing.T, r interface {
 	return buf
 }
 
+// readMaster reads n bytes with a timeout without relying on file deadlines:
+// the Go netpoller does not accept ptmx master fds on macOS, so
+// SetReadDeadline is unsupported on that side of a pty.
+func readMaster(t *testing.T, master *os.File, n int, timeout time.Duration) []byte {
+	t.Helper()
+	type result struct {
+		buf []byte
+		err error
+	}
+	ch := make(chan result, 1)
+	go func() {
+		buf := make([]byte, n)
+		_, err := io.ReadFull(master, buf)
+		ch <- result{buf, err}
+	}()
+	select {
+	case r := <-ch:
+		if r.err != nil {
+			t.Fatalf("read %d bytes: %v", n, r.err)
+		}
+		return r.buf
+	case <-time.After(timeout):
+		t.Fatalf("read %d bytes: timed out", n)
+		return nil
+	}
+}
+
 func TestApplyTermiosDarwin(t *testing.T) {
 	const rawI = unix.IGNBRK | unix.BRKINT | unix.PARMRK | unix.ISTRIP | unix.INLCR | unix.IGNCR | unix.ICRNL | unix.IXON | unix.IXOFF | unix.IXANY
 	const rawL = unix.ECHO | unix.ECHONL | unix.ICANON | unix.ISIG | unix.IEXTEN
@@ -225,7 +252,7 @@ func TestPortDarwin(t *testing.T) {
 	if _, err := port.Write([]byte("world")); err != nil {
 		t.Fatalf("port write: %v", err)
 	}
-	got = readDeadline(t, master, 5, 2*time.Second)
+	got = readMaster(t, master, 5, 2*time.Second)
 	if string(got) != "world" {
 		t.Errorf("master read %q, want %q", got, "world")
 	}
