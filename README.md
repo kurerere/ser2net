@@ -80,3 +80,7 @@ Windows 后端使用 overlapped I/O，读取超时由 `SetReadDeadline` 控制�
 ```sh
 go test -race ./...
 ```
+
+## 许可证
+
+[MIT](LICENSE)
