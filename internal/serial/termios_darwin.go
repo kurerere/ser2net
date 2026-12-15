@@ -3,12 +3,30 @@
 package serial
 
 import (
+	"errors"
 	"fmt"
 	"runtime"
 	"unsafe"
 
 	"golang.org/x/sys/unix"
 )
+
+// openDevice opens the port nonblocking. macOS refuses nonblocking opens of
+// pty slaves with EAGAIN, so fall back to a blocking open and set nonblocking
+// afterwards; cu.* USB serial devices never wait for carrier either way.
+func openDevice(path string) (int, error) {
+	const flags = unix.O_RDWR | unix.O_NOCTTY | unix.O_CLOEXEC
+	fd, err := unix.Open(path, flags|unix.O_NONBLOCK, 0)
+	if errors.Is(err, unix.EAGAIN) {
+		fd, err = unix.Open(path, flags, 0)
+		if err == nil {
+			if err = unix.SetNonblock(fd, true); err != nil {
+				_ = unix.Close(fd)
+			}
+		}
+	}
+	return fd, err
+}
 
 // IOSSIOSPEED is _IOW('T', 2, speed_t) with speed_t a 64-bit unsigned long;
 // it programs baud rates outside the standard termios table on USB serial

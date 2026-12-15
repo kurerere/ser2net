@@ -34,6 +34,10 @@ var baudRates = map[int]uint32{
 	4000000: unix.B4000000,
 }
 
+func openDevice(path string) (int, error) {
+	return unix.Open(path, unix.O_RDWR|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+}
+
 func (p *Port) Counters() (Counters, bool) {
 	var c Counters
 	err := p.withFD(func(fd int) error {

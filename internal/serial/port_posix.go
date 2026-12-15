@@ -23,7 +23,7 @@ func Open(path string, cfg Config) (*Port, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
-	fd, err := unix.Open(path, unix.O_RDWR|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	fd, err := openDevice(path)
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}

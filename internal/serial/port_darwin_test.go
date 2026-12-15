@@ -16,7 +16,7 @@ import (
 
 func openPTY(t *testing.T) (master *os.File, slavePath string) {
 	t.Helper()
-	fd, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	fd, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		t.Fatalf("open /dev/ptmx: %v", err)
 	}
@@ -28,6 +28,9 @@ func openPTY(t *testing.T) (master *os.File, slavePath string) {
 	t.Cleanup(func() { _ = master.Close() })
 	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), uintptr(unix.TIOCPTYGRANT), 0); errno != 0 {
 		t.Fatalf("TIOCPTYGRANT: %v", errno)
+	}
+	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), uintptr(unix.TIOCPTYUNLK), 0); errno != 0 {
+		t.Fatalf("TIOCPTYUNLK: %v", errno)
 	}
 	var buf [128]byte
 	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), uintptr(unix.TIOCPTYGNAME), uintptr(unsafe.Pointer(&buf[0]))); errno != 0 {
@@ -132,7 +135,7 @@ func TestApplyTermiosDarwin(t *testing.T) {
 func TestPortDarwin(t *testing.T) {
 	master, slavePath := openPTY(t)
 
-	inspect, err := unix.Open(slavePath, unix.O_RDWR|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	inspect, err := unix.Open(slavePath, unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		t.Fatalf("open slave for inspection: %v", err)
 	}
