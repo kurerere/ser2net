@@ -140,6 +140,9 @@ func TestRuntimeModeSwitch(t *testing.T) {
 		RetryDelay: 20 * time.Millisecond,
 	})
 	waitClosed(t, opened, "device open")
+	if got := readExact(t, master, 2, 2*time.Second); string(got) != "\r\n" {
+		t.Fatalf("initial probe = %q, want CRLF", got)
+	}
 
 	st := waitStatus(t, rs.srv, func(st Status) bool { return st.Connected })
 	if st.Mode != "auto" || st.Config != "115200:8N1" || st.Locked {

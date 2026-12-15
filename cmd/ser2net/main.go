@@ -31,6 +31,7 @@ func run() int {
 	candidatesArg := fs.String("candidates", "115200:8N1,9600:8N1,57600:8N1,38400:8N1,19200:8N1,4800:8N1,230400:8N1,460800:8N1,921600:8N1,1500000:8N1", "自动探测候选参数列表")
 	dwell := fs.Duration("dwell", 200*time.Millisecond, "自动探测每个候选参数的等待时间")
 	raw := fs.Bool("raw", false, "禁用 telnet 协商与 IAC 转义")
+	guard := fs.Bool("guard", true, "启用输入保护，拦截 exit 与 Ctrl-D")
 	verbose := fs.Bool("v", false, "输出调试日志")
 	fs.Usage = func() {
 		fmt.Fprintf(fs.Output(), "用法: %s [参数]\n", fs.Name())
@@ -51,6 +52,7 @@ func run() int {
 		DevicePath: *device,
 		ListenAddr: *listen,
 		Mode:       bridge.ModeTelnet,
+		InputGuard: *guard,
 	}
 	if *raw {
 		settings.Mode = bridge.ModeRaw

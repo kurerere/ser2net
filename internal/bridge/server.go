@@ -32,6 +32,7 @@ type Settings struct {
 	DevicePath string
 	ListenAddr string
 	Mode       Mode
+	InputGuard bool
 	Fixed      *serial.Config
 	Candidates []serial.Config
 	Dwell      time.Duration
@@ -72,6 +73,7 @@ var (
 type Server struct {
 	devicePath string
 	mode       Mode
+	inputGuard bool
 	candidates []serial.Config
 	dwell      time.Duration
 	open       func(string, serial.Config) (serial.Device, error)
@@ -142,6 +144,7 @@ func New(settings Settings) (*Server, error) {
 	s := &Server{
 		devicePath: settings.DevicePath,
 		mode:       settings.Mode,
+		inputGuard: settings.InputGuard,
 		candidates: settings.Candidates,
 		dwell:      settings.Dwell,
 		open:       settings.Open,
@@ -500,6 +503,10 @@ func (s *Server) readClient(c *client, remote string) {
 		s.log.Info("client disconnected", "remote", remote)
 	}()
 
+	var guard *Guard
+	if s.inputGuard {
+		guard = NewGuard()
+	}
 	buf := make([]byte, readBufferSize)
 	if s.mode == ModeTelnet {
 		var dec telnet.Decoder
@@ -507,8 +514,8 @@ func (s *Server) readClient(c *client, remote string) {
 			n, err := c.conn.Read(buf)
 			if n > 0 {
 				data, reply := dec.Decode(buf[:n])
-				if len(data) > 0 {
-					s.writeDevice(data)
+				if len(data) > 0 && !s.feedClient(c, guard, data) {
+					return
 				}
 				if len(reply) > 0 {
 					c.trySend(reply)
@@ -521,13 +528,28 @@ func (s *Server) readClient(c *client, remote string) {
 	}
 	for {
 		n, err := c.conn.Read(buf)
-		if n > 0 {
-			s.writeDevice(buf[:n])
+		if n > 0 && !s.feedClient(c, guard, buf[:n]) {
+			return
 		}
 		if err != nil {
 			return
 		}
 	}
+}
+
+func (s *Server) feedClient(c *client, guard *Guard, data []byte) bool {
+	if guard == nil {
+		s.writeDevice(data)
+		return true
+	}
+	forward, notices, closed := guard.Feed(data)
+	if len(forward) > 0 {
+		s.writeDevice(forward)
+	}
+	if len(notices) > 0 {
+		c.trySend(s.encode(notices))
+	}
+	return !closed
 }
 
 func (s *Server) dropClient(c *client) {
@@ -684,6 +706,9 @@ func (s *Server) runSession(ctx context.Context) error {
 		counters, have := l.counters()
 		det.Applied(time.Now(), counters, have)
 		l.setReady(false)
+		if err := l.write([]byte("\r\n")); err != nil {
+			s.log.Warn("send auto-detect probe failed", "config", det.Config(), "err", err)
+		}
 		s.log.Info("serial device opened, scanning", "path", path, "config", det.Config())
 	}
 	return s.sessionLoop(ctx, l, det)

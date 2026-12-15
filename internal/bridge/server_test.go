@@ -72,6 +72,76 @@ func readExact(t *testing.T, r deadlineReader, n int, timeout time.Duration) []b
 	return buf
 }
 
+func readUntilCount(t *testing.T, r deadlineReader, target byte, want int, timeout time.Duration) []byte {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	var got []byte
+	count := 0
+	buf := make([]byte, 64)
+	for count < want {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			t.Fatalf("timeout waiting for %d copies of %q; got %q", want, target, got)
+		}
+		if err := r.SetReadDeadline(time.Now().Add(remaining)); err != nil {
+			t.Fatalf("SetReadDeadline: %v", err)
+		}
+		n, err := r.Read(buf)
+		if n > 0 {
+			got = append(got, buf[:n]...)
+			count += bytes.Count(buf[:n], []byte{target})
+		}
+		if count > want {
+			t.Fatalf("got %d copies of %q, want %d; data %q", count, target, want, got)
+		}
+		if count == want {
+			return got
+		}
+		if err != nil {
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("timeout waiting for %d copies of %q; got %q", want, target, got)
+			}
+			t.Fatalf("read: %v", err)
+		}
+	}
+	return got
+}
+
+func drainAvailable(t *testing.T, r deadlineReader, wait time.Duration) {
+	t.Helper()
+	buf := make([]byte, 64)
+	for {
+		if err := r.SetReadDeadline(time.Now().Add(wait)); err != nil {
+			t.Fatalf("SetReadDeadline: %v", err)
+		}
+		n, err := r.Read(buf)
+		if n > 0 {
+			continue
+		}
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			return
+		}
+		if err != nil {
+			t.Fatalf("drain read: %v", err)
+		}
+	}
+}
+
+func expectNoRead(t *testing.T, r deadlineReader, wait time.Duration) {
+	t.Helper()
+	if err := r.SetReadDeadline(time.Now().Add(wait)); err != nil {
+		t.Fatalf("SetReadDeadline: %v", err)
+	}
+	buf := make([]byte, 64)
+	n, err := r.Read(buf)
+	if n > 0 {
+		t.Fatalf("unexpected read %q", buf[:n])
+	}
+	if !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("read err = %v, want timeout", err)
+	}
+}
+
 func writeAll(t *testing.T, w io.Writer, p []byte) {
 	t.Helper()
 	if _, err := w.Write(p); err != nil {
@@ -316,6 +386,10 @@ func TestAutoModeLockAndBroadcast(t *testing.T) {
 		t.Fatalf("pending broadcast = %q, want hello123", got)
 	}
 
+	// Auto startup and candidate switches may leave probe bytes on the master side.
+	waitStatus(t, rs.srv, func(st Status) bool { return st.Locked })
+	drainAvailable(t, master, 20*time.Millisecond)
+
 	// After locking the link becomes ready and client input reaches the serial side.
 	var gotCmd []byte
 	deadline := time.Now().Add(3 * time.Second)
@@ -374,26 +448,16 @@ func TestAutoModeSilentDeviceReplaysInput(t *testing.T) {
 	}
 
 	// Silent device: input reaches the current candidate immediately and is
-	// replayed on candidate switches; read three occurrences: initial + 2 replays.
-	writeAll(t, c, []byte("\r"))
-	for i := range 3 {
-		if got := readExact(t, master, 1, 2*time.Second); string(got) != "\r" {
-			t.Fatalf("master read %d = %q, want carriage return", i, got)
-		}
+	// replayed on candidate switches. Startup probes also share the master
+	// stream, so count a client byte that never appears in probe data.
+	writeAll(t, c, []byte("Z"))
+	got := readUntilCount(t, master, 'Z', 3, 4*time.Second)
+	if got[len(got)-1] != 'Z' {
+		t.Fatalf("probe stream tail = %q, want trailing Z", got)
 	}
 
 	// One attempt per candidate exhausts the probe: no fourth write.
-	drainBuf := make([]byte, 8)
-	if err := master.SetReadDeadline(time.Now().Add(2 * dwell)); err != nil {
-		t.Fatalf("SetReadDeadline: %v", err)
-	}
-	n, err := master.Read(drainBuf)
-	if n > 0 {
-		t.Fatalf("unexpected extra replay: %q", drainBuf[:n])
-	}
-	if !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatalf("post-probe read err = %v, want timeout", err)
-	}
+	expectNoRead(t, master, 2*dwell)
 
 	// Device output after replays triggers lock and is broadcast to the client.
 	const banner = "READY123"
@@ -403,37 +467,57 @@ func TestAutoModeSilentDeviceReplaysInput(t *testing.T) {
 	}
 
 	// Drain any replays written before the lock took effect.
-	for {
-		if err := master.SetReadDeadline(time.Now().Add(20 * time.Millisecond)); err != nil {
-			t.Fatalf("SetReadDeadline: %v", err)
-		}
-		n, err := master.Read(drainBuf)
-		if n > 0 {
-			continue
-		}
-		if errors.Is(err, os.ErrDeadlineExceeded) {
-			break
-		}
-		if err != nil {
-			t.Fatalf("master drain read: %v", err)
-		}
-	}
+	drainAvailable(t, master, 20*time.Millisecond)
 
 	// After locking, client input is written once and never replayed.
 	writeAll(t, c, []byte("cmd"))
 	if got := readExact(t, master, 3, 2*time.Second); string(got) != "cmd" {
 		t.Fatalf("post-lock input = %q, want cmd", got)
 	}
-	if err := master.SetReadDeadline(time.Now().Add(3 * dwell)); err != nil {
-		t.Fatalf("SetReadDeadline: %v", err)
+	expectNoRead(t, master, 3*dwell)
+
+	if err := rs.stop(); err != nil {
+		t.Fatalf("Serve: %v", err)
 	}
-	n, err = master.Read(drainBuf)
-	if n > 0 {
-		t.Fatalf("post-lock input replayed: %q", drainBuf[:n])
+}
+
+func TestAutoModeStartupProbeReplaysAndLocks(t *testing.T) {
+	master, slavePath := openPTY(t)
+	cands := []serial.Config{mustCfg(t, "115200:8N1"), mustCfg(t, "9600:8N1")}
+	const dwell = 300 * time.Millisecond
+	opened := make(chan struct{})
+	rs := startServer(t, Settings{
+		DevicePath: slavePath,
+		ListenAddr: "127.0.0.1:0",
+		Mode:       ModeRaw,
+		Candidates: cands,
+		Dwell:      dwell,
+		Open:       signalOnOpen(opened),
+		RetryDelay: 20 * time.Millisecond,
+	})
+	waitClosed(t, opened, "device open")
+
+	c := dial(t, rs.srv.Addr().String())
+	waitStatus(t, rs.srv, func(st Status) bool { return st.Clients == 1 })
+
+	// The startup probe is written first; the candidate switch replays it in order.
+	if got := readExact(t, master, 2, 2*time.Second); string(got) != "\r\n" {
+		t.Fatalf("initial probe = %q, want CRLF", got)
 	}
-	if !errors.Is(err, os.ErrDeadlineExceeded) {
-		t.Fatalf("post-lock read err = %v, want timeout", err)
+	if got := readExact(t, master, 2, 2*time.Second); string(got) != "\r\n" {
+		t.Fatalf("replayed probe = %q, want CRLF", got)
 	}
+
+	const banner = "READY123"
+	writeAll(t, master, []byte(banner))
+	if got := readExact(t, c, len(banner), 2*time.Second); string(got) != banner {
+		t.Fatalf("client banner = %q, want %q", got, banner)
+	}
+	st := waitStatus(t, rs.srv, func(st Status) bool { return st.Locked })
+	if st.Mode != "auto" || !st.Connected {
+		t.Fatalf("locked status = %+v", st)
+	}
+	expectNoRead(t, master, dwell)
 
 	if err := rs.stop(); err != nil {
 		t.Fatalf("Serve: %v", err)
