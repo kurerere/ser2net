@@ -572,3 +572,202 @@ func TestNewRejectsInvalidCandidate(t *testing.T) {
 		t.Fatalf("error = %v", err)
 	}
 }
+
+func TestAutoScanDelayedDevice(t *testing.T) {
+	master, slavePath := openPTY(t)
+	cfg := mustCfg(t, "115200:8N1")
+
+	var mu sync.Mutex
+	var candidates []string
+	var scans atomic.Int32
+	scan := func() []string {
+		scans.Add(1)
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(candidates)
+	}
+	setCandidates := func(paths ...string) {
+		mu.Lock()
+		candidates = paths
+		mu.Unlock()
+	}
+	setCandidates("", "/dev/ser2net-does-not-exist")
+
+	rs := startServer(t, Settings{
+		DevicePath: DeviceAuto,
+		ListenAddr: "127.0.0.1:0",
+		Mode:       ModeRaw,
+		Fixed:      &cfg,
+		Scan:       scan,
+		RetryDelay: 10 * time.Millisecond,
+	})
+
+	st := rs.srv.Status()
+	if st.Device != DeviceAuto || st.Connected {
+		t.Fatalf("initial status = %+v", st)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for scans.Load() < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("scan calls = %d, want retries", scans.Load())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	st = rs.srv.Status()
+	if st.Device != DeviceAuto || st.Connected {
+		t.Fatalf("status while no device = %+v", st)
+	}
+
+	setCandidates(slavePath)
+	st = waitStatus(t, rs.srv, func(st Status) bool { return st.Connected })
+	if st.Device != slavePath {
+		t.Fatalf("device = %q, want %q", st.Device, slavePath)
+	}
+
+	c := dial(t, rs.srv.Addr().String())
+	waitStatus(t, rs.srv, func(st Status) bool { return st.Clients == 1 })
+	writeAll(t, master, []byte("OUT1"))
+	if got := readExact(t, c, 4, 2*time.Second); string(got) != "OUT1" {
+		t.Fatalf("client read = %q", got)
+	}
+	writeAll(t, c, []byte("IN1"))
+	if got := readExact(t, master, 3, 2*time.Second); string(got) != "IN1" {
+		t.Fatalf("master read = %q", got)
+	}
+
+	if err := rs.stop(); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	expectClosed(t, c)
+}
+
+type disconnectableDevice struct {
+	serial.Device
+	fail *atomic.Bool
+}
+
+func (d *disconnectableDevice) Read(p []byte) (int, error) {
+	if d.fail.Load() {
+		return 0, errors.New("simulated disconnect")
+	}
+	return d.Device.Read(p)
+}
+
+func TestAutoScanReconnectSwitchesDevice(t *testing.T) {
+	master1, slave1 := openPTY(t)
+	master2, slave2 := openPTY(t)
+	cfg := mustCfg(t, "115200:8N1")
+
+	var scanPath atomic.Pointer[string]
+	setPath := func(path string) {
+		scanPath.Store(&path)
+	}
+	setPath(slave1)
+	scan := func() []string {
+		path := scanPath.Load()
+		if path == nil {
+			return nil
+		}
+		return []string{*path}
+	}
+
+	var failFirst atomic.Bool
+	open := func(path string, c serial.Config) (serial.Device, error) {
+		dev, err := serial.Open(path, c)
+		if err != nil {
+			return nil, err
+		}
+		if path == slave1 {
+			return &disconnectableDevice{Device: dev, fail: &failFirst}, nil
+		}
+		return dev, nil
+	}
+
+	rs := startServer(t, Settings{
+		DevicePath: DeviceAuto,
+		ListenAddr: "127.0.0.1:0",
+		Mode:       ModeRaw,
+		Fixed:      &cfg,
+		Scan:       scan,
+		Open:       open,
+		RetryDelay: 10 * time.Millisecond,
+	})
+	st := waitStatus(t, rs.srv, func(st Status) bool { return st.Connected })
+	if st.Device != slave1 {
+		t.Fatalf("initial device = %q, want %q", st.Device, slave1)
+	}
+
+	c := dial(t, rs.srv.Addr().String())
+	waitStatus(t, rs.srv, func(st Status) bool { return st.Clients == 1 })
+	writeAll(t, master1, []byte("OUT1"))
+	if got := readExact(t, c, 4, 2*time.Second); string(got) != "OUT1" {
+		t.Fatalf("client read from first device = %q", got)
+	}
+	writeAll(t, c, []byte("IN1"))
+	if got := readExact(t, master1, 3, 2*time.Second); string(got) != "IN1" {
+		t.Fatalf("master1 read = %q", got)
+	}
+
+	setPath(slave2)
+	failFirst.Store(true)
+	st = waitStatus(t, rs.srv, func(st Status) bool {
+		return st.Connected && st.Device == slave2
+	})
+	if st.Clients != 1 {
+		t.Fatalf("clients after reconnect = %d, want 1", st.Clients)
+	}
+
+	writeAll(t, master2, []byte("OUT2"))
+	if got := readExact(t, c, 4, 2*time.Second); string(got) != "OUT2" {
+		t.Fatalf("client read from second device = %q", got)
+	}
+	writeAll(t, c, []byte("IN2"))
+	if got := readExact(t, master2, 3, 2*time.Second); string(got) != "IN2" {
+		t.Fatalf("master2 read = %q", got)
+	}
+
+	if err := rs.stop(); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	expectClosed(t, c)
+}
+
+func TestExplicitDeviceDoesNotScan(t *testing.T) {
+	master, slavePath := openPTY(t)
+	cfg := mustCfg(t, "115200:8N1")
+	var scans atomic.Int32
+	opened := make(chan struct{})
+	rs := startServer(t, Settings{
+		DevicePath: slavePath,
+		ListenAddr: "127.0.0.1:0",
+		Mode:       ModeRaw,
+		Fixed:      &cfg,
+		Open:       signalOnOpen(opened),
+		Scan: func() []string {
+			scans.Add(1)
+			return []string{slavePath}
+		},
+		RetryDelay: 10 * time.Millisecond,
+	})
+	waitClosed(t, opened, "device open")
+	st := waitStatus(t, rs.srv, func(st Status) bool { return st.Connected })
+	if st.Device != slavePath {
+		t.Fatalf("device = %q, want %q", st.Device, slavePath)
+	}
+
+	c := dial(t, rs.srv.Addr().String())
+	waitStatus(t, rs.srv, func(st Status) bool { return st.Clients == 1 })
+	writeAll(t, master, []byte("OUT1"))
+	if got := readExact(t, c, 4, 2*time.Second); string(got) != "OUT1" {
+		t.Fatalf("client read = %q", got)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if n := scans.Load(); n != 0 {
+		t.Fatalf("scan called %d times in explicit mode, want 0", n)
+	}
+
+	if err := rs.stop(); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+	expectClosed(t, c)
+}

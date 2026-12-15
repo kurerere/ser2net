@@ -283,7 +283,7 @@ function setBusy(value) {
 }
 
 function renderStatus(s) {
-  $("device").textContent = s.device || "—";
+  $("device").textContent = s.device === "auto" ? "自动扫描" : (s.device || "—");
   $("config").textContent = s.config || "—";
   $("clients").textContent = String(s.clients ?? 0);
   let state = "off";

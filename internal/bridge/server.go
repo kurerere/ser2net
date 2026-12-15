@@ -26,6 +26,8 @@ const (
 	ModeRaw
 )
 
+const DeviceAuto = "auto"
+
 type Settings struct {
 	DevicePath string
 	ListenAddr string
@@ -34,6 +36,7 @@ type Settings struct {
 	Candidates []serial.Config
 	Dwell      time.Duration
 	Open       func(path string, cfg serial.Config) (serial.Device, error)
+	Scan       func() []string
 	Logger     *slog.Logger
 	RetryDelay time.Duration
 }
@@ -72,6 +75,7 @@ type Server struct {
 	candidates []serial.Config
 	dwell      time.Duration
 	open       func(string, serial.Config) (serial.Device, error)
+	scan       func() []string
 	log        *slog.Logger
 	retryDelay time.Duration
 	ln         net.Listener
@@ -81,6 +85,7 @@ type Server struct {
 
 	stateMu   sync.RWMutex
 	connected bool
+	device    string
 	manual    *serial.Config
 	config    serial.Config
 	locked    bool
@@ -106,6 +111,9 @@ func New(settings Settings) (*Server, error) {
 		settings.Open = func(path string, cfg serial.Config) (serial.Device, error) {
 			return serial.Open(path, cfg)
 		}
+	}
+	if settings.Scan == nil {
+		settings.Scan = serial.ScanDevices
 	}
 	if settings.Fixed != nil {
 		cfg := *settings.Fixed
@@ -137,11 +145,13 @@ func New(settings Settings) (*Server, error) {
 		candidates: settings.Candidates,
 		dwell:      settings.Dwell,
 		open:       settings.Open,
+		scan:       settings.Scan,
 		log:        settings.Logger,
 		retryDelay: settings.RetryDelay,
 		ln:         ln,
 		hub:        &hub{clients: make(map[*client]struct{})},
 		control:    make(chan controlCmd),
+		device:     settings.DevicePath,
 	}
 	if settings.Fixed != nil {
 		cfg := *settings.Fixed
@@ -160,6 +170,7 @@ func (s *Server) Addr() net.Addr {
 func (s *Server) Status() Status {
 	s.stateMu.RLock()
 	connected := s.connected
+	device := s.device
 	manual := s.manual != nil
 	cfg := s.config
 	locked := s.locked
@@ -169,7 +180,7 @@ func (s *Server) Status() Status {
 		mode = "manual"
 	}
 	return Status{
-		Device:    s.devicePath,
+		Device:    device,
 		Connected: connected,
 		Mode:      mode,
 		Config:    cfg.String(),
@@ -591,9 +602,43 @@ func (s *Server) initialConfig() (serial.Config, bool) {
 	return s.candidates[0], false
 }
 
+func (s *Server) openDevice(cfg serial.Config) (serial.Device, string, error) {
+	if s.devicePath != DeviceAuto {
+		dev, err := s.open(s.devicePath, cfg)
+		if err != nil {
+			return nil, "", err
+		}
+		return dev, s.devicePath, nil
+	}
+	var candidates []string
+	scan := s.scan
+	if scan == nil {
+		scan = serial.ScanDevices
+	}
+	for _, path := range scan() {
+		if path != "" {
+			candidates = append(candidates, path)
+		}
+	}
+	if len(candidates) == 0 {
+		return nil, "", errors.New("bridge: no serial devices found")
+	}
+	var lastPath string
+	var lastErr error
+	for _, path := range candidates {
+		dev, err := s.open(path, cfg)
+		if err == nil {
+			return dev, path, nil
+		}
+		lastPath = path
+		lastErr = err
+	}
+	return nil, "", fmt.Errorf("bridge: failed to open serial device %s: %w", lastPath, lastErr)
+}
+
 func (s *Server) runSession(ctx context.Context) error {
 	cfg, manual := s.initialConfig()
-	dev, err := s.open(s.devicePath, cfg)
+	dev, path, err := s.openDevice(cfg)
 	if err != nil {
 		s.log.Warn("open serial device failed", "path", s.devicePath, "err", err)
 		return err
@@ -605,6 +650,7 @@ func (s *Server) runSession(ctx context.Context) error {
 	s.link.Store(l)
 	s.stateMu.Lock()
 	s.connected = true
+	s.device = path
 	s.config = cfg
 	s.locked = false
 	s.stateMu.Unlock()
@@ -622,7 +668,7 @@ func (s *Server) runSession(ctx context.Context) error {
 	var det *autobaud.Detector
 	if manual {
 		l.setReady(true)
-		s.log.Info("serial device opened", "path", s.devicePath, "config", cfg)
+		s.log.Info("serial device opened", "path", path, "config", cfg)
 	} else {
 		det, err = autobaud.New(s.candidates, s.dwell)
 		if err != nil {
@@ -632,7 +678,7 @@ func (s *Server) runSession(ctx context.Context) error {
 		counters, have := l.counters()
 		det.Applied(time.Now(), counters, have)
 		l.setReady(false)
-		s.log.Info("serial device opened, scanning", "path", s.devicePath, "config", det.Config())
+		s.log.Info("serial device opened, scanning", "path", path, "config", det.Config())
 	}
 	return s.sessionLoop(ctx, l, det)
 }

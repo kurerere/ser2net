@@ -17,11 +17,14 @@ GOOS=windows GOARCH=amd64 go build -o ser2net.exe ./cmd/ser2net
 ## 用法
 
 ```sh
-# 自动探测串口参数
-./ser2net -device /dev/ttyUSB0 -listen :2000
+# 自动扫描串口并自动探测串口参数
+./ser2net -listen :2000
 
-# 自动探测串口参数并开启 Web 控制页面
-./ser2net -device /dev/ttyUSB0 -listen :2000 -web 127.0.0.1:8080
+# 自动扫描串口、自动探测串口参数并开启 Web 控制页面
+./ser2net -listen :2000 -web 127.0.0.1:8080
+
+# 显式指定串口设备
+./ser2net -device /dev/ttyUSB0 -listen :2000
 
 # 固定参数
 ./ser2net -device /dev/ttyUSB0 -listen :2000 -serial 115200:8N1
@@ -33,9 +36,10 @@ nc 127.0.0.1 2000
 
 telnet 客户端直接连接监听端口，例如 `telnet 127.0.0.1 2000`。浏览器访问 `http://127.0.0.1:8080` 查看状态并调整串口参数。
 
-Windows 下 `-device` 指定 COM 端口，写 `COM4` 或 `\\.\COM4` 均可，缺少 `\\.\` 前缀时自动补齐：
+Windows 下直接运行即自动扫描 COM 口；`-device` 也可显式指定 COM 端口，写 `COM4` 或 `\\.\COM4` 均可，缺少 `\\.\` 前缀时自动补齐：
 
 ```powershell
+.\ser2net.exe -listen :2000
 .\ser2net.exe -device COM4 -listen :2000
 .\ser2net.exe -device COM4 -listen :2000 -serial 115200:8N1
 ```
@@ -44,7 +48,7 @@ Windows 后端使用 overlapped I/O，读取超时由 `SetReadDeadline` 控制�
 
 | 参数 | 默认值 | 含义 |
 | --- | --- | --- |
-| `-device` | `/dev/ttyUSB0` | 串口设备路径 |
+| `-device` | `auto` | 串口设备路径；auto 自动扫描可用串口 |
 | `-listen` | `:2000` | TCP 监听地址 |
 | `-web` | `127.0.0.1:8080` | Web 控制页面监听地址，留空禁用 |
 | `-serial` | 空 | 固定串口参数，如 `115200:8N1`；留空为自动探测 |
@@ -55,9 +59,19 @@ Windows 后端使用 overlapped I/O，读取超时由 `SetReadDeadline` 控制�
 
 串口参数格式为 `波特率` 或 `波特率:数据位校验位停止位`，例如 `115200`、`115200:8N1`、`9600:7E2`。数据位 5-8，校验 N/E/O/M/S，停止位 1/2。支持的波特率：1200、2400、4800、9600、19200、38400、57600、115200、230400、460800、500000、576000、921600、1000000、1152000、1500000、2000000、2500000、3000000、3500000、4000000。
 
+## 串口选择
+
+`-device` 默认 `auto`，启动和每次重连时自动扫描串口：
+
+- Linux 扫描 `/dev/ttyUSB*` 与 `/dev/ttyACM*`。
+- Windows 枚举当前存在的 COM 口，存在 USB 串口时优先使用 USB 串口，否则使用全部 COM 口；按 COM 号升序排列。
+- 打开失败、连接断开或 USB 重新枚举后，按重试间隔重新扫描，可跟随 COM 号变化。
+- 存在多个串口设备时按顺序选用第一个能打开的；需要固定设备时显式指定 `-device`，显式指定时不扫描。
+- Web 状态显示实际打开的端口路径，打开前显示“自动扫描”。
+
 ## Docker 部署
 
-镜像基于 `scratch`，只包含静态二进制。容器内默认监听 `:2000` 和 `:8080`，串口设备为 `/dev/ttyUSB0`。
+镜像基于 `scratch`，只包含静态二进制。容器内默认监听 `:2000` 和 `:8080`，镜像 `CMD` 仍显式传 `-device /dev/ttyUSB0`；映射设备后也可改用 `-device auto` 在容器内扫描串口。
 
 ```sh
 docker build -t ser2net .

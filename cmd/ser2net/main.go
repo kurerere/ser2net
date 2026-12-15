@@ -24,7 +24,7 @@ func main() {
 
 func run() int {
 	fs := flag.NewFlagSet("ser2net", flag.ContinueOnError)
-	device := fs.String("device", "/dev/ttyUSB0", "串口设备路径")
+	device := fs.String("device", bridge.DeviceAuto, "串口设备路径，auto 自动扫描可用串口")
 	listen := fs.String("listen", ":2000", "TCP 监听地址")
 	webAddr := fs.String("web", "127.0.0.1:8080", "Web 控制页面监听地址，留空禁用")
 	serialArg := fs.String("serial", "", "固定串口参数，如 115200:8N1；留空则自动探测")
