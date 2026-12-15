@@ -7,4 +7,4 @@ services:
       - "${SERIAL_DEVICE:-/dev/ttyUSB0}:/dev/ttyUSB0"
     ports:
       - "2000:2000"
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:2001:2001"

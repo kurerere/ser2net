@@ -21,7 +21,7 @@ GOOS=windows GOARCH=amd64 go build -o ser2net.exe ./cmd/ser2net
 ./ser2net -listen :2000
 
 # 自动扫描串口、自动探测串口参数并开启 Web 控制页面
-./ser2net -listen :2000 -web 127.0.0.1:8080
+./ser2net -listen :2000 -web 127.0.0.1:2001
 
 # 显式指定串口设备
 ./ser2net -device /dev/ttyUSB0 -listen :2000
@@ -34,7 +34,7 @@ GOOS=windows GOARCH=amd64 go build -o ser2net.exe ./cmd/ser2net
 nc 127.0.0.1 2000
 ```
 
-telnet 客户端直接连接监听端口，例如 `telnet 127.0.0.1 2000`。浏览器访问 `http://127.0.0.1:8080` 查看状态并调整串口参数。
+telnet 客户端直接连接监听端口，例如 `telnet 127.0.0.1 2000`。浏览器访问 `http://127.0.0.1:2001` 查看状态并调整串口参数。
 
 Windows 下直接运行即自动扫描 COM 口；`-device` 也可显式指定 COM 端口，写 `COM4` 或 `\\.\COM4` 均可，缺少 `\\.\` 前缀时自动补齐：
 
@@ -50,7 +50,7 @@ Windows 后端使用 overlapped I/O，读取超时由 `SetReadDeadline` 控制�
 | --- | --- | --- |
 | `-device` | `auto` | 串口设备路径；auto 自动扫描可用串口 |
 | `-listen` | `:2000` | TCP 监听地址 |
-| `-web` | `127.0.0.1:8080` | Web 控制页面监听地址，留空禁用 |
+| `-web` | `127.0.0.1:2001` | Web 控制页面监听地址，留空禁用 |
 | `-serial` | 空 | 固定串口参数，如 `115200:8N1`；留空为自动探测 |
 | `-candidates` | `115200:8N1,9600:8N1,57600:8N1,38400:8N1,19200:8N1,4800:8N1,230400:8N1,460800:8N1,921600:8N1,1500000:8N1` | 自动探测候选列表，按顺序轮询 |
 | `-dwell` | `200ms` | 自动探测时每个候选的停留时间 |
@@ -72,13 +72,13 @@ Windows 后端使用 overlapped I/O，读取超时由 `SetReadDeadline` 控制�
 
 ## Docker 部署
 
-镜像基于 `scratch`，只包含静态二进制。容器内默认监听 `:2000` 和 `:8080`，镜像 `CMD` 仍显式传 `-device /dev/ttyUSB0`；映射设备后也可改用 `-device auto` 在容器内扫描串口。
+镜像基于 `scratch`，只包含静态二进制。容器内默认监听 `:2000` 和 `:2001`，镜像 `CMD` 仍显式传 `-device /dev/ttyUSB0`；映射设备后也可改用 `-device auto` 在容器内扫描串口。
 
 ```sh
 docker build -t ser2net .
 docker run -d --name ser2net --restart unless-stopped \
   --device /dev/ttyUSB0:/dev/ttyUSB0 \
-  -p 2000:2000 -p 127.0.0.1:8080:8080 \
+  -p 2000:2000 -p 127.0.0.1:2001:2001 \
   ser2net
 ```
 
@@ -93,19 +93,19 @@ SERIAL_DEVICE=/dev/ttyUSB0 docker compose up -d --build
 ```sh
 docker run -d --name ser2net --restart unless-stopped \
   --device /dev/ttyUSB0:/dev/ttyUSB0 \
-  -p 2000:2000 -p 127.0.0.1:8080:8080 \
-  ser2net -device /dev/ttyUSB0 -listen :2000 -web :8080 -serial 115200:8N1
+  -p 2000:2000 -p 127.0.0.1:2001:2001 \
+  ser2net -device /dev/ttyUSB0 -listen :2000 -web :2001 -serial 115200:8N1
 ```
 
-Web 页面默认只发布到宿主 `127.0.0.1:8080`；需要远程访问时改为 `-p 8080:8080`（容器内已监听 `:8080`）。Web 无鉴权，自行控制网络暴露。串口设备需在宿主存在且容器启动时可访问；USB 重新枚举后如设备节点变化，需要重启容器或使用稳定路径（如 `/dev/serial/by-id/...`）。
+Web 页面默认只发布到宿主 `127.0.0.1:2001`；需要远程访问时改为 `-p 2001:2001`（容器内已监听 `:2001`）。Web 无鉴权，自行控制网络暴露。串口设备需在宿主存在且容器启动时可访问；USB 重新枚举后如设备节点变化，需要重启容器或使用稳定路径（如 `/dev/serial/by-id/...`）。
 
 Windows 下 Docker Desktop 的 Linux 容器不能直接映射 COM 口，直接运行原生 `ser2net.exe`。如确需容器化，先用 usbipd-win 将串口转发到 WSL2，再在该 WSL2 内使用 Docker Engine 映射 `/dev/ttyUSB0`；普通 Docker Desktop 跨 WSL 发行版无法直接看到该设备。
 
 ## Web 控制
 
-浏览器访问 `http://127.0.0.1:8080`，可查看设备连接状态、当前参数、自动探测锁定状态与客户端数。修改参数即进入手动模式并立即生效（运行期，重启后按启动参数恢复），点击“自动探测”从首个候选重新扫描。
+浏览器访问 `http://127.0.0.1:2001`，可查看设备连接状态、当前参数、自动探测锁定状态与客户端数。修改参数即进入手动模式并立即生效（运行期，重启后按启动参数恢复），点击“自动探测”从首个候选重新扫描。
 
-默认仅监听本机且无鉴权。需要远程访问时设置 `-web :8080`，并自行限制网络暴露。
+默认仅监听本机且无鉴权。需要远程访问时设置 `-web :2001`，并自行限制网络暴露。
 
 ## 自动探测
 

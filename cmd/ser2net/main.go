@@ -26,7 +26,7 @@ func run() int {
 	fs := flag.NewFlagSet("ser2net", flag.ContinueOnError)
 	device := fs.String("device", bridge.DeviceAuto, "串口设备路径，auto 自动扫描可用串口")
 	listen := fs.String("listen", ":2000", "TCP 监听地址")
-	webAddr := fs.String("web", "127.0.0.1:8080", "Web 控制页面监听地址，留空禁用")
+	webAddr := fs.String("web", "127.0.0.1:2001", "Web 控制页面监听地址，留空禁用")
 	serialArg := fs.String("serial", "", "固定串口参数，如 115200:8N1；留空则自动探测")
 	candidatesArg := fs.String("candidates", "115200:8N1,9600:8N1,57600:8N1,38400:8N1,19200:8N1,4800:8N1,230400:8N1,460800:8N1,921600:8N1,1500000:8N1", "自动探测候选参数列表")
 	dwell := fs.Duration("dwell", 200*time.Millisecond, "自动探测每个候选参数的等待时间")

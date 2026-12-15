@@ -8,6 +8,6 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/ser2net ./cmd/ser2
 
 FROM scratch
 COPY --from=build /out/ser2net /ser2net
-EXPOSE 2000 8080
+EXPOSE 2000 2001
 ENTRYPOINT ["/ser2net"]
-CMD ["-device", "/dev/ttyUSB0", "-listen", ":2000", "-web", ":8080"]
+CMD ["-device", "/dev/ttyUSB0", "-listen", ":2000", "-web", ":2001"]
