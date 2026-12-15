@@ -325,6 +325,12 @@ func (l *link) clearProbe() {
 	l.probeReplays = 0
 }
 
+func (l *link) setProbeLimit(limit int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.probeLimit = limit
+}
+
 func (l *link) setConfig(cfg serial.Config) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -792,6 +798,7 @@ func (s *Server) switchToAuto(l *link) (*autobaud.Detector, error) {
 	s.locked = false
 	s.stateMu.Unlock()
 	l.clearProbe()
+	l.setProbeLimit(len(s.candidates))
 	if err := l.setConfig(base); err != nil {
 		s.log.Warn("apply serial config failed", "config", base, "err", err)
 		return nil, err
@@ -804,6 +811,9 @@ func (s *Server) switchToAuto(l *link) (*autobaud.Detector, error) {
 	counters, have := l.counters()
 	det.Applied(time.Now(), counters, have)
 	l.setReady(false)
+	if err := l.write([]byte("\r\n")); err != nil {
+		s.log.Warn("send auto-detect probe failed", "config", det.Config(), "err", err)
+	}
 	s.log.Info("auto-detect enabled", "config", det.Config())
 	return det, nil
 }

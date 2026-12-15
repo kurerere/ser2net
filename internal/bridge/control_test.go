@@ -220,6 +220,50 @@ func TestRuntimeModeSwitch(t *testing.T) {
 	}
 }
 
+func TestSetAutoFromManualProbesSilentDevice(t *testing.T) {
+	master, slavePath := openPTY(t)
+	initial := mustCfg(t, "115200:8N1")
+	cands := []serial.Config{mustCfg(t, "9600:8N1"), mustCfg(t, "115200:8N1")}
+	const dwell = 200 * time.Millisecond
+	rs := startServer(t, Settings{
+		DevicePath: slavePath,
+		ListenAddr: "127.0.0.1:0",
+		Mode:       ModeRaw,
+		Fixed:      &initial,
+		Candidates: cands,
+		Dwell:      dwell,
+		RetryDelay: 20 * time.Millisecond,
+	})
+
+	st := waitStatus(t, rs.srv, func(st Status) bool { return st.Connected })
+	if st.Mode != "manual" || st.Config != "115200:8N1" || st.Locked {
+		t.Fatalf("initial status = %+v", st)
+	}
+
+	setAutoTimeout(t, rs.srv)
+	st = rs.srv.Status()
+	if st.Mode != "auto" || st.Config != "9600:8N1" || st.Locked || !st.Connected {
+		t.Fatalf("status after SetAuto = %+v", st)
+	}
+
+	if got := readExact(t, master, 2, 2*time.Second); string(got) != "\r\n" {
+		t.Fatalf("initial probe = %q, want CRLF", got)
+	}
+	if got := readExact(t, master, 2, 2*time.Second); string(got) != "\r\n" {
+		t.Fatalf("replayed probe = %q, want CRLF", got)
+	}
+
+	writeAll(t, master, []byte("hello123"))
+	st = waitStatus(t, rs.srv, func(st Status) bool { return st.Locked })
+	if st.Mode != "auto" || st.Config != "115200:8N1" || !st.Connected {
+		t.Fatalf("locked status = %+v", st)
+	}
+
+	if err := rs.stop(); err != nil {
+		t.Fatalf("Serve: %v", err)
+	}
+}
+
 func TestOfflineModeControlAndReconnect(t *testing.T) {
 	_, slavePath := openPTY(t)
 	cands := []serial.Config{mustCfg(t, "115200:8N1"), mustCfg(t, "9600:8N1")}
