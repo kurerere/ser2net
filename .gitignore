@@ -1,3 +1,4 @@
 /ser2net
+.env
 *.test
 *.out

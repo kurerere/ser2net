@@ -3,8 +3,12 @@ services:
     build: .
     image: ser2net:latest
     restart: unless-stopped
-    devices:
-      - "${SERIAL_DEVICE:-/dev/ttyUSB0}:/dev/ttyUSB0"
+    command: ["-device", "auto", "-listen", ":2000", "-web", ":2001"]
+    volumes:
+      - /dev:/dev
+    device_cgroup_rules:
+      - "c 188:* rmw"
+      - "c 166:* rmw"
     ports:
-      - "2000:2000"
-      - "127.0.0.1:2001:2001"
+      - "${SERIAL_PORT:-2000}:2000"
+      - "127.0.0.1:${WEB_PORT:-2001}:2001"

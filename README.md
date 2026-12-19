@@ -89,34 +89,56 @@ Windows 后端使用 overlapped I/O，读取超时由 `SetReadDeadline` 控制�
 
 ## Docker 部署
 
-镜像基于 `scratch`，只包含静态二进制。容器内默认监听 `:2000` 和 `:2001`，镜像 `CMD` 仍显式传 `-device /dev/ttyUSB0`；映射设备后也可改用 `-device auto` 在容器内扫描串口。
+镜像运行时基于 Alpine，包含静态二进制与健康检查。容器默认监听 `:2000`（串口）与 `:2001`（Web），镜像 `CMD` 默认传 `-device /dev/ttyUSB0 -listen :2000 -web :2001`；覆盖 `command` 时需写全所需的 flags。
+
+### 本地运行（Windows + Docker Desktop）
+
+Windows 的 COM 口不能直接映射进 Linux 容器。用 usbipd-win 把 USB 串口适配器附着到 Docker Desktop 虚拟机后，容器里会出现 `/dev/ttyUSB*` 或 `/dev/ttyACM*`：
+
+```powershell
+winget install --id dorssel.usbipd-win
+usbipd list
+usbipd bind --busid <BUSID>
+usbipd attach --wsl --busid <BUSID> --distribution docker-desktop
+```
+
+`bind` 与 `attach` 需在管理员 PowerShell 执行；重启或拔插后需重新附着。附着后适配器在 Windows 侧不可见，启动容器前先停掉占用该串口与 `2000`/`2001` 端口的原生 `ser2net.exe`。再确认设备已进入虚拟机：
+
+```powershell
+docker run --rm -v /dev:/dev alpine ls /dev/ttyUSB* /dev/ttyACM*
+```
+
+然后用 Compose 启动：
+
+```powershell
+docker compose up -d --build
+docker compose logs -f
+```
+
+浏览器访问 `http://127.0.0.1:2001`，telnet 连接 `127.0.0.1 2000`。
+
+`docker-compose.yml` 将宿主 `/dev` 挂入容器并以 `-device auto` 启动：程序每秒重试扫描 `/dev/ttyUSB*` 与 `/dev/ttyACM*`，设备未附着时容器照常运行（Web 与端口可用，日志提示打开串口失败），附着或拔插后自动连接，不必重启容器。容器以 root 运行以访问设备节点；`device_cgroup_rules` 放行 USB 串口主设备 188（ttyUSB）与 166（ttyACM），否则默认设备策略会以 `operation not permitted` 拒绝打开设备节点。
+
+宿主端口可用 `.env` 覆盖（见 `.env.example`）：`SERIAL_PORT`、`WEB_PORT`。固定串口参数或原始模式通过覆盖 `command` 传入，例如：
+
+```yaml
+command: ["-device", "auto", "-listen", ":2000", "-web", ":2001", "-serial", "115200:8N1"]
+```
+
+Web 默认只发布到宿主 `127.0.0.1` 且无鉴权，改到 `0.0.0.0` 暴露到局域网前先自行限制网络暴露。
+
+### Linux 服务器
+
+Linux 宿主直接映射单个设备，不必挂整个 `/dev`：
 
 ```sh
-docker build -t ser2net .
 docker run -d --name ser2net --restart unless-stopped \
   --device /dev/ttyUSB0:/dev/ttyUSB0 \
   -p 2000:2000 -p 127.0.0.1:2001:2001 \
-  ser2net
+  ser2net -device /dev/ttyUSB0 -listen :2000 -web :2001
 ```
 
-使用 `docker-compose.yml` 时，`SERIAL_DEVICE` 指定宿主串口路径，容器内固定映射为 `/dev/ttyUSB0`：
-
-```sh
-SERIAL_DEVICE=/dev/ttyUSB0 docker compose up -d --build
-```
-
-覆盖镜像 `CMD` 时需写全所需的 flags，例如：
-
-```sh
-docker run -d --name ser2net --restart unless-stopped \
-  --device /dev/ttyUSB0:/dev/ttyUSB0 \
-  -p 2000:2000 -p 127.0.0.1:2001:2001 \
-  ser2net -device /dev/ttyUSB0 -listen :2000 -web :2001 -serial 115200:8N1
-```
-
-Web 页面默认只发布到宿主 `127.0.0.1:2001`；需要远程访问时改为 `-p 2001:2001`（容器内已监听 `:2001`）。Web 无鉴权，自行控制网络暴露。串口设备需在宿主存在且容器启动时可访问；USB 重新枚举后如设备节点变化，需要重启容器或使用稳定路径（如 `/dev/serial/by-id/...`）。
-
-Windows 下 Docker Desktop 的 Linux 容器不能直接映射 COM 口，直接运行原生 `ser2net.exe`。如确需容器化，先用 usbipd-win 将串口转发到 WSL2，再在该 WSL2 内使用 Docker Engine 映射 `/dev/ttyUSB0`；普通 Docker Desktop 跨 WSL 发行版无法直接看到该设备。
+设备名不确定时换成实际路径（如 `/dev/ttyACM0`）或 `-device auto`。USB 重新枚举后节点名变化时，`auto` 会重新扫描；固定路径部署建议使用 `/dev/serial/by-id/...` 稳定路径。
 
 ## Web 控制
 
